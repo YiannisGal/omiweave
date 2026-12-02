@@ -165,3 +165,34 @@ def test_wizard_adds_layers_from_pipeline_folder(tmp_path):
     layers = at.session_state["wz"]["layers"]
     assert {"amplicon", "metaphlan_mpa"} <= set(layers), list(layers)
     assert layers["amplicon"]["check"]["n_samples"] == 48
+
+
+def _prepare_page():
+    import streamlit as st
+    from omiweave.app import prepare_page, ui
+    st.session_state["_pages"] = {}
+    ui.inject_css()
+    prepare_page.page_prepare()
+
+
+def test_prepare_page_writes_runs(tmp_path):
+    """D-038: the page adds a folder of reads, takes the primers and writes the ampliseq run folder."""
+    import os
+    reads = tmp_path / "fastq"
+    reads.mkdir()
+    for s in ("A1", "B2"):
+        for r in ("R1", "R2"):
+            (reads / f"{s}_{r}_001.fastq.gz").write_bytes(b"")
+    at = st_testing.AppTest.from_function(_prepare_page, default_timeout=120)
+    at.run()
+    at.text_input(key="pp_folder").input(str(reads)).run()
+    [b for b in at.button if b.label == "Add these reads"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert list(at.session_state["pp_reads"]["sample"]) == ["A1", "B2"]
+    at.text_input(key="pp_out").input(str(tmp_path / "runs")).run()
+    at.text_input(key="pp_pf").input("GTGYCAGCMGCCGCGGTAA").run()
+    at.text_input(key="pp_pr").input("GGACTACNVGGGTWTCTAAT").run()
+    [b for b in at.button if b.label == "Write the runs"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert os.path.exists(tmp_path / "runs/ampliseq/run.sh"), at.session_state["pp_error"]
+    assert any("run folder" in s.value for s in at.success)

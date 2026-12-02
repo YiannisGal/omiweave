@@ -12,7 +12,7 @@ import streamlit as st
 warnings.filterwarnings("ignore")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from omiweave.app import pages, ui, wizard_page  # noqa: E402
+from omiweave.app import pages, prepare_page, ui, wizard_page  # noqa: E402
 
 st.set_page_config(page_title="OmiWeave", page_icon=ui.BRAND_MARK, layout="wide", initial_sidebar_state="expanded")
 st.logo(ui.BRAND_LOGO, icon_image=ui.BRAND_MARK, size="large")
@@ -21,6 +21,7 @@ ui.inject_css()
 P = {
     "open": st.Page(pages.page_open, title="Open a project", url_path="open", default=True),
     "new": st.Page(wizard_page.page_new, title="New project", url_path="new"),
+    "prepare": st.Page(prepare_page.page_prepare, title="Run the pipelines", url_path="pipelines"),
     "guide": st.Page(pages.page_guide, title="Guide", url_path="guide"),
     "overview": st.Page(pages.page_overview, title="Overview", url_path="overview"),
     "results": st.Page(pages.page_results, title="Results", url_path="results"),
@@ -30,7 +31,7 @@ P = {
 }
 st.session_state["_pages"] = P
 pages.open_from_env()
-nav = st.navigation({"Start": [P["open"], P["new"], P["guide"]],
+nav = st.navigation({"Start": [P["open"], P["new"], P["prepare"], P["guide"]],
                      "Project": [P["overview"], P["results"]],
                      "Analyse": [P["explore"], P["networks"], P["integration"]]})
 pages.sidebar_settings()

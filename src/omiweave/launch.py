@@ -290,3 +290,30 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
     if not any(n for n in notes if "->" in n):
         notes.append("nothing to run: no amplicon or metagenome rows for the chosen pipelines")
     return notes
+
+
+_PAIR = re.compile(r"^(?P<s>.+?)(?:_S\d+)?(?:_L\d{3})?[._](?P<r>R?[12])(?:_001)?\.(?:fastq|fq)\.gz$")
+
+
+def reads_from_folder(folder: str, data: str, platform: str) -> pd.DataFrame:
+    """A reads table for every *.fastq.gz / *.fq.gz in `folder` (not recursive). Illumina-style names
+    (`S1_R1_001.fastq.gz`, `S1_1.fq.gz`, `S1_S3_L001_R2_001.fastq.gz`) are paired into fastq_1/fastq_2; any other
+    file, and every file of a long-read platform, is one single-read sample named after the file. Several lanes of
+    one sample get run ids L001, L002, …"""
+    files = sorted(f for f in os.listdir(folder) if f.endswith((".fastq.gz", ".fq.gz")))
+    long_ = _PLATFORM.get(platform.lower()) in LONG
+    rows: dict = {}
+    for f in files:
+        m = None if long_ else _PAIR.match(f)
+        lane = re.search(r"_(L\d{3})[._]", f)
+        if m:
+            key = (m["s"], lane[1] if lane else "")
+            rows.setdefault(key, {})["fastq_2" if m["r"].endswith("2") else "fastq_1"] = os.path.join(folder, f)
+        else:
+            key = (re.sub(r"\.(fastq|fq)\.gz$", "", f), "")
+            rows.setdefault(key, {})["fastq_1"] = os.path.join(folder, f)
+    out = pd.DataFrame([{"sample": s, "data": data, "platform": platform, "fastq_1": v.get("fastq_1", ""),
+                         "fastq_2": v.get("fastq_2", ""), "run": lane, "group": ""} for (s, lane), v in rows.items()])
+    if len(out) and out.groupby("sample")["run"].nunique().max() <= 1:
+        out["run"] = ""                 # one lane per sample: no run ids needed
+    return out

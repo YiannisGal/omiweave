@@ -1304,3 +1304,15 @@ def test_prepare_nfcore_runs(tmp_path):
     ont.to_csv(tmp_path / "ont.tsv", sep="\t", index=False)
     prepare(str(tmp_path / "ont.tsv"), str(tmp_path / "o2"), skip_cutadapt=True)
     assert "sequencing_type: nanopore" in (tmp_path / "o2/ampliseq/params.yaml").read_text()
+
+
+def test_reads_from_folder_pairs_illumina_names(tmp_path):
+    """D-038: Illumina names pair into fastq_1/fastq_2, lanes become runs, long reads stay one file per sample."""
+    from omiweave.launch import reads_from_folder
+    for f in ["A1_S1_L001_R1_001.fastq.gz", "A1_S1_L001_R2_001.fastq.gz", "A1_S1_L002_R1_001.fastq.gz",
+              "A1_S1_L002_R2_001.fastq.gz", "B_1.fq.gz", "B_2.fq.gz", "C.fastq.gz", "notes.txt"]:
+        (tmp_path / f).write_bytes(b"")
+    t = reads_from_folder(str(tmp_path), "metagenome", "illumina")
+    assert list(t["sample"]) == ["A1", "A1", "B", "C"] and list(t["run"]) == ["L001", "L002", "", ""]
+    assert t.loc[2, "fastq_2"].endswith("B_2.fq.gz") and t.loc[3, "fastq_2"] == ""
+    assert len(reads_from_folder(str(tmp_path), "metagenome", "ont")) == 7

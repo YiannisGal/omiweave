@@ -230,7 +230,8 @@ in [docs/configuration.md](docs/configuration.md).
 
 **Starting from raw reads:** OmiWeave does not process reads itself, but it prepares the nf-core runs that do.
 List your read files in one table (`sample`, `data` = amplicon or metagenome, `platform` = illumina, ont,
-pacbio_hifi, …, `fastq_1`, optional `fastq_2`) and run `omiweave prepare`. It writes one folder per pipeline
+pacbio_hifi, …, `fastq_1`, optional `fastq_2`) and run `omiweave prepare`, or use the page *Run the pipelines* in the app, which also builds the table from a
+folder of FASTQ files. It writes one folder per pipeline
 (nf-core/ampliseq for amplicons; nf-core/taxprofiler, short and long reads separately, and nf-core/mag for
 metagenomes) with the samplesheet, the parameters and a `run.sh`. Each `run.sh` runs the pipeline (needs Nextflow
 and Docker, Singularity or Conda; `PROFILE=singularity bash run.sh`) and then writes an OmiWeave project from its
