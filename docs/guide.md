@@ -167,7 +167,7 @@ All tables may be tab-separated or CSV, and gzipped (`.gz`). Samples in columns,
 
 **How to read it.** Observed = number of features detected; Shannon and Simpson also weigh how evenly reads are spread. Chao1/ACE estimate unseen features and are only computed for raw counts. Faith's PD needs a tree. Groups are compared with Kruskal–Wallis; measured variables with Spearman correlation.
 
-**Watch out.** Richness depends on sequencing depth; compare samples of similar depth, and do not compare richness between layers (different methods detect different numbers of features).
+**Watch out.** Richness depends on sequencing depth; compare samples of similar depth, and do not compare richness between layers (different methods detect different numbers of features). With repeated samples ('strata'), groups that change within a subject are tested within subjects (table 'within_block_tests').
 
 ### Beta diversity
 
@@ -183,7 +183,7 @@ All tables may be tab-separated or CSV, and gzipped (`.gz`). Samples in columns,
 
 **How to read it.** Each feature is tested with Kruskal–Wallis (then pairwise Wilcoxon). q is the p-value corrected for testing many features (Benjamini–Hochberg); use q < 0.05. 'enriched_in' names the group with the highest mean. The 'clr' version tests centred log-ratios, which respects the compositional nature of the data; trust features found by both versions most.
 
-**Watch out.** With several samples per subject or site the test uses one mean per unit (set 'strata'). Small groups give few significant features even when effects are real.
+**Watch out.** With several samples per subject or site (set 'strata'): a group that is fixed per subject (e.g. diagnosis) is tested on one mean per subject; a group that changes within subjects (e.g. visit, before/after) is tested by comparing each subject with itself (permutation within subject; table 'within_block'). Small groups give few significant features even when effects are real.
 
 ### Biomarkers (LEfSe-style)
 
@@ -283,8 +283,9 @@ All tables may be tab-separated or CSV, and gzipped (`.gz`). Samples in columns,
   they follow the same gradient.
 - **Repeated samples** (several per subject, site, core or plot): name the column in step 2. Tests of
   groups that are constant within a subject (e.g. diagnosis) then use the subjects as replicates.
-  For groups that change within a subject (e.g. visit), OmiWeave says that the p-values treat
-  repeated samples as independent.
+  For groups that change within a subject (e.g. visit, before and after a treatment), each
+  subject is compared with itself: subject differences do not enter, and the labels are shuffled
+  only within subjects for the p-value.
 - **Replicates of one measurement** (several samples share one chemistry value): environment tests
   average the community per measurement automatically and say so in the caveats.
 

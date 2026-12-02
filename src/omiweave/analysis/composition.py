@@ -43,16 +43,19 @@ def _per_block(mdata, df: pd.DataFrame, g: pd.Series, group: str, strata: str | 
     If the group is constant within every block, the block is the replicate: samples are
     averaged per block (relative abundances) and the blocks are tested. If the group varies
     within blocks (e.g. time points per subject), the samples are tested and the caveat says
-    that the p-values treat repeated samples as independent."""
+    that the p-values treat repeated samples as independent.
+
+    Returns (df, g, blocks): blocks is the block of every sample when the group varies within
+    blocks (the caller then tests within blocks, D-031), otherwise None."""
     if not strata:
-        return df, g
+        return df, g, None
     st = sample_table(mdata)
     if strata not in st.columns:
         res.caveats.append(f"strata column '{strata}' not in the sample table; samples tested as independent.")
-        return df, g
+        return df, g, None
     b = st.loc[g.index, strata].astype(str)
     if b.nunique() == len(b):
-        return df, g
+        return df, g, None
     if g.groupby(b).nunique().max() == 1:
         rel = relative(df.loc[g.index])
         out = rel.groupby(b).mean()
@@ -60,10 +63,9 @@ def _per_block(mdata, df: pd.DataFrame, g: pd.Series, group: str, strata: str | 
         res.caveats.append(f"Several samples per {strata}: tested on {len(out)} {strata} means "
                            f"({len(g)} samples), because the {strata}s, not the samples, are the replicates.")
         res.params["tested_unit"] = strata
-        return out, gb
-    res.caveats.append(f"'{group}' varies within {strata}; samples are tested as independent although several come "
-                       f"from one {strata}, so p-values are too small. Paired or mixed-model tests are not implemented yet.")
-    return df, g
+        return out, gb, None
+    res.params["tested_unit"] = f"within {strata}"
+    return df, g, b
 
 
 # ------------------------------------------------------------------ composition
@@ -109,8 +111,61 @@ def composition(mdata, layer: str, rank: str | None = "genus", top_n: int = 15, 
 
 
 # -------------------------------------------------------- differential abundance
+def _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res):
+    """Differential abundance for a group that changes within blocks (D-031): per feature, a
+    permutation test within blocks on block-centred values; pairwise the same on two levels."""
+    from . import within_block_test
+    rel = relative(df)
+    data = clr(df) if method == "clr" else rel
+    keep = data.columns[data.nunique() > 1]
+    data, gv, bv = data[keep], g.loc[data.index], blocks.loc[data.index]
+    out = within_block_test(data.to_numpy(), gv.to_numpy(), bv.to_numpy(), permutations, seed)
+    if out["n_blocks"] == 0:
+        raise Skip(f"no {strata} has samples in two or more {group} groups")
+    mu = out["means"]
+    tab = pd.DataFrame({"feature": keep, "pseudo_F": out["F"], "p": out["p"],
+                        "enriched_in": [str(mu[j].idxmax()) for j in range(len(keep))]})
+    for lv in out["levels"]:
+        tab[f"within_{strata}_difference_{lv}"] = mu.loc[lv].to_numpy()
+        tab[f"mean_{lv}"] = rel.loc[gv.index[gv == lv], keep].mean().to_numpy()
+    tab = tab.dropna(subset=["p"])
+    tab["q_bh"] = bh(tab["p"])
+    tab = tab.sort_values("p")
+    res.tables["within_block"] = tab
+    sig = list(tab.loc[tab["q_bh"] < alpha, "feature"])
+    pair = []
+    for a, b in itertools.combinations(out["levels"], 2):
+        if not sig:
+            break
+        m = gv.isin([a, b])
+        po = within_block_test(data.loc[m, sig].to_numpy(), gv[m].to_numpy(), bv[m].to_numpy(), permutations, seed)
+        if po["n_blocks"] == 0:
+            continue
+        for j, f in enumerate(sig):
+            pair.append({"feature": f, "comparison": f"{a} vs {b}", "n_blocks": po["n_blocks"],
+                         "within_difference": po["means"].loc[b, j] - po["means"].loc[a, j], "p": po["p"][j]})
+    if pair:
+        pt = pd.DataFrame(pair)
+        pt["q_bh"] = bh(pt["p"])
+        res.tables["pairwise"] = pt
+    scale = "CLR" if method == "clr" else "relative abundance"
+    res.summary.append(f"{len(sig)} of {len(tab)} {rank or 'features'} change between {group} groups within {strata} "
+                       f"({out['n_blocks']} {strata}s with samples in two or more groups, {out['n_samples']} samples; "
+                       f"permutation test within {strata} on {scale}, BH q < {alpha}).")
+    if sig:
+        top = tab.head(5)
+        res.summary.append("Strongest: " + ", ".join(f"{r.feature} (higher in {r.enriched_in})" for r in top.itertuples()) + ".")
+    res.caveats.append(f"Each {strata} is compared with itself: differences between {strata}s do not enter, and {strata}s "
+                       f"sampled in only one {group} group are not used. 'within_{strata}_difference_<group>' is the mean "
+                       f"deviation of that group from the {strata}'s own average.")
+    res.caveats.append(f"The smallest possible p-value is 1/({permutations}+1); with few {strata}s the number of distinct "
+                       f"permutations may be smaller.")
+    return res
+
+
 def differential(mdata, layer: str, group: str, rank: str | None = "genus", method: str = "kruskal",
-                 min_prevalence: float = 0.1, alpha: float = 0.05, strata: str | None = None) -> Result:
+                 min_prevalence: float = 0.1, alpha: float = 0.05, strata: str | None = None,
+                 permutations: int = 999, seed: int = 42) -> Result:
     """method: 'kruskal' (KW + pairwise Wilcoxon on relative abundance, as MetaXplore/microeco),
     'clr' (same tests on CLR values; compositionally aware), 'ancombc' (scikit-bio ANCOM-BC)."""
     df = filter_features(drop_unassigned(aggregate(mdata, layer, rank)), min_prevalence=min_prevalence)
@@ -121,7 +176,12 @@ def differential(mdata, layer: str, group: str, rank: str | None = "genus", meth
     c = many_groups_caveat(len(levels), group)
     if c:
         res.caveats.append(c)
-    df, g = _per_block(mdata, df, g, group, strata, res)
+    df, g, blocks = _per_block(mdata, df, g, group, strata, res)
+    if blocks is not None and method != "ancombc":
+        return _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res)
+    if blocks is not None:
+        res.caveats.append(f"'{group}' varies within {strata}; ANCOM-BC treats repeated samples as independent, so "
+                           f"p-values are too small. Use the kruskal or clr method, which test within {strata}.")
     if method == "ancombc":
         from skbio.stats.composition import ancombc
         counts = df.fillna(0).clip(lower=0) + 1
@@ -233,7 +293,10 @@ def lefse(mdata, layer: str, group: str, rank: str | None = "genus", lda_thresho
     g, levels = _groups_or_skip(mdata, df.index, group)
     res = Result("lefse", f"LEfSe-style biomarkers: {layer} by {group}",
                  params={"layer": layer, "group": group, "rank": rank, "lda_threshold": lda_threshold})
-    df, g = _per_block(mdata, df.loc[g.index], g, group, strata, res)
+    df, g, blocks = _per_block(mdata, df.loc[g.index], g, group, strata, res)
+    if blocks is not None:
+        res.caveats.append(f"'{group}' varies within {strata}; LEfSe treats repeated samples as independent, so its "
+                           f"p-values are too small. Differential abundance tests within {strata} (D-031).")
     rel = relative(df) * 1e6
     cand = []
     for f in rel.columns:

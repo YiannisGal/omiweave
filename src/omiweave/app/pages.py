@@ -328,7 +328,7 @@ def page_explore() -> None:
         c1, c2 = st.columns(2)
         method = c1.segmented_control("Test", ["clr", "kruskal", "ancombc"], default="clr", key=k + "me") or "clr"
         prev = c2.slider("Present in at least this share of samples", 0.0, 1.0, 0.1, key=k + "p")
-        ui.show(lambda: comp.differential(m, lay, group, r, method, prev, strata=S.get("strata")), k)
+        ui.show(lambda: comp.differential(m, lay, group, r, method, prev, strata=S.get("strata"), permutations=S["perm"]), k)
     elif what == "Core":
         c1, c2 = st.columns(2)
         pv = c1.slider("Present in at least this share of samples", 0.1, 1.0, 0.8, key=k + "pv")

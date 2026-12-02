@@ -27,7 +27,8 @@ ANALYSIS_HELP: dict[str, tuple[str, str, str]] = {
         "Chao1/ACE estimate unseen features and are only computed for raw counts. Faith's PD needs a tree. Groups "
         "are compared with Kruskal–Wallis; measured variables with Spearman correlation.",
         "Richness depends on sequencing depth; compare samples of similar depth, and do not compare richness "
-        "between layers (different methods detect different numbers of features)."),
+        "between layers (different methods detect different numbers of features). With repeated samples ('strata'), "
+        "groups that change within a subject are tested within subjects (table 'within_block_tests')."),
     "beta": (
         "Do communities differ between groups?",
         "Each point of the ordination (PCoA) is a sample; close points have similar communities. PERMANOVA tests "
@@ -43,7 +44,9 @@ ANALYSIS_HELP: dict[str, tuple[str, str, str]] = {
         "testing many features (Benjamini–Hochberg); use q < 0.05. 'enriched_in' names the group with the highest "
         "mean. The 'clr' version tests centred log-ratios, which respects the compositional nature of the data; "
         "trust features found by both versions most.",
-        "With several samples per subject or site the test uses one mean per unit (set 'strata'). Small groups give "
+        "With several samples per subject or site (set 'strata'): a group that is fixed per subject (e.g. diagnosis) "
+        "is tested on one mean per subject; a group that changes within subjects (e.g. visit, before/after) is tested "
+        "by comparing each subject with itself (permutation within subject; table 'within_block'). Small groups give "
         "few significant features even when effects are real."),
     "lefse": (
         "Which features best characterise each group (biomarkers)?",

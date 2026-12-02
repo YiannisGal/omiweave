@@ -65,9 +65,9 @@ def plan(mdata) -> list[tuple[str, str, dict]]:
                                                  permutations=perm, seed=seed, strata=a.get("strata"))))
         for g in groups:
             steps.append(("layers", "differential", dict(layer=lay, group=g, rank=r, method="kruskal", min_prevalence=minprev,
-                                                         strata=a.get("strata"))))
+                                                         strata=a.get("strata"), permutations=perm)))
             steps.append(("layers", "differential", dict(layer=lay, group=g, rank=r, method="clr", min_prevalence=minprev,
-                                                         strata=a.get("strata"))))
+                                                         strata=a.get("strata"), permutations=perm)))
             steps.append(("layers", "lefse", dict(layer=lay, group=g, rank=r, lda_threshold=float(a.get("lefse_lda", 2.0)),
                                                   strata=a.get("strata"))))
         steps.append(("layers", "core", dict(layer=lay, group=group, rank=r, prevalence=float(a.get("core_prevalence", 0.8)),

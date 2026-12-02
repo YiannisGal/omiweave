@@ -883,8 +883,10 @@ def test_differential_tests_subjects_not_samples(gut_project):
     assert t.loc["Faecalibacterium", "q_bh"] < 0.05
     # pseudo-replication makes p-values smaller
     assert naive.tables["kruskal"].set_index("feature").loc["Faecalibacterium", "p"] < t.loc["Faecalibacterium", "p"]
-    vis = differential(gut_project, "amp16s", "visit", method="clr", strata="subject")
-    assert any("varies within subject" in c for c in vis.caveats)
+    vis = differential(gut_project, "amp16s", "visit", method="clr", strata="subject", permutations=199)
+    assert vis.params["tested_unit"] == "within subject" and "within_block" in vis.tables
+    # the demo has no visit effect: few features may pass by chance
+    assert (vis.tables["within_block"]["q_bh"] < 0.05).mean() <= 0.1
     lf = lefse(gut_project, "amp16s", "diagnosis", strata="subject")
     assert any("subject means" in c for c in lf.caveats)
 
@@ -959,3 +961,28 @@ def test_cli_demo_command(tmp_path):
     r = CliRunner().invoke(app, ["demo", str(tmp_path / "g"), "--which", "gut"])
     assert r.exit_code == 0, r.output
     assert "omiweave run" in r.output and (tmp_path / "g" / "omiweave.yaml").exists()
+
+
+def test_within_block_test_power_and_error_rate():
+    """D-031: a small treatment effect hidden under large subject differences is found when each
+    subject is compared with itself, missed by a test that ignores subjects; without an effect
+    the test rejects at about the nominal rate."""
+    from scipy import stats
+    from omiweave.analysis import within_block_test
+    rng = np.random.default_rng(3)
+    n_sub, p = 12, 200
+    blocks = np.repeat(np.arange(n_sub), 2)
+    groups = np.tile(["before", "after"], n_sub)
+    X = rng.normal(0, 3, (n_sub, p))[blocks] + rng.normal(0, 0.3, (2 * n_sub, p))
+    X[groups == "after", :20] += 0.5                      # effect in the first 20 features
+    out = within_block_test(X, groups, blocks, permutations=999, seed=1)
+    assert out["n_blocks"] == n_sub
+    assert (out["p"][:20] < 0.05).mean() >= 0.9          # found within subjects
+    naive = np.array([stats.kruskal(X[groups == "before", j], X[groups == "after", j]).pvalue for j in range(20)])
+    assert (naive < 0.01).mean() <= 0.1                   # lost between subjects
+    null = out["p"][20:]
+    assert 0.01 <= (null < 0.05).mean() <= 0.10           # nominal error rate
+    assert (out["means"].loc["after", :19] > 0).all()
+    # blocks sampled in one group only carry no information
+    one = within_block_test(X[:3], groups[:3], blocks[:3], permutations=99)
+    assert one["n_blocks"] == 1 and one["n_samples"] == 2

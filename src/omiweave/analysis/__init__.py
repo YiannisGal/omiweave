@@ -49,3 +49,63 @@ def bh(pvals) -> list[float]:
     if ok.any():
         out[ok] = multipletests(p[ok], method="fdr_bh")[1]
     return out.tolist()
+
+
+def within_block_test(X, groups, blocks, permutations: int = 999, seed: int = 42) -> dict:
+    """Test a group that changes within blocks (e.g. visit or treatment period within each
+    subject) for every column of X (D-031).
+
+    Each block (subject, site, core) is centred on its own mean, so differences between blocks
+    do not enter; the statistic is the between-group sum of squares of the centred values (a
+    one-way repeated-measures F without assuming normality). Its null distribution comes from
+    permuting the group labels within each block only. Blocks with a single group level carry
+    no information about the group and are left out.
+
+    Returns arrays F (pseudo-F), p, plus n_blocks, n_samples and the levels, and `means` (levels
+    x columns) of the centred values: the average within-block difference of each level."""
+    import numpy as np
+    X = np.asarray(X, dtype=float)
+    g = np.asarray(groups).astype(str)
+    b = np.asarray(blocks).astype(str)
+    keep = np.zeros(len(g), bool)
+    for blk in np.unique(b):
+        m = b == blk
+        if np.unique(g[m]).size >= 2:
+            keep |= m
+    X, g, b = X[keep], g[keep], b[keep]
+    levels = sorted(np.unique(g))
+    n, k = len(g), len(levels)
+    if n == 0 or k < 2:
+        return {"F": np.full(X.shape[1], np.nan), "p": np.full(X.shape[1], np.nan), "n_blocks": 0,
+                "n_samples": int(n), "levels": levels, "means": None}
+    Xc = X.copy()
+    for blk in np.unique(b):
+        m = b == blk
+        Xc[m] -= Xc[m].mean(axis=0)
+    gi = np.searchsorted(levels, g)
+    idx = [np.where(b == blk)[0] for blk in np.unique(b)]
+
+    def ssb(codes):
+        G = np.zeros((n, k))
+        G[np.arange(n), codes] = 1
+        cnt = G.sum(axis=0)
+        mu = (G.T @ Xc) / np.maximum(cnt, 1)[:, None]
+        return (cnt[:, None] * mu ** 2).sum(axis=0), mu
+    obs, mu = ssb(gi)
+    sst = (Xc ** 2).sum(axis=0)
+    df_b, df_w = k - 1, max(n - k - len(idx) + 1, 1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        F = (obs / df_b) / ((sst - obs) / df_w)
+    rng = np.random.default_rng(seed)
+    hits = np.zeros(X.shape[1])
+    tol = 1e-9 * np.maximum(np.abs(obs), 1e-300)
+    for _ in range(permutations):
+        codes = gi.copy()
+        for ix in idx:
+            codes[ix] = codes[rng.permutation(ix)]
+        perm, _ = ssb(codes)
+        hits += perm >= obs - tol
+    p = (hits + 1) / (permutations + 1)
+    p[sst <= 0] = np.nan
+    return {"F": F, "p": p, "n_blocks": len(idx), "n_samples": int(n), "levels": levels,
+            "means": pd.DataFrame(mu, index=levels)}

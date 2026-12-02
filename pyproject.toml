@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omiweave"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Multi-omics exploration and integration for microbial communities: amplicon, metagenome, MAGs, isolates, metatranscriptome, metaproteome and environment."
 readme = "README.md"
 license = { text = "MIT" }

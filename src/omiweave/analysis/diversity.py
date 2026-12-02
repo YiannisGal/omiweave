@@ -72,6 +72,22 @@ def group_tests(values: pd.DataFrame, groups: pd.Series) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _alpha_within(tab: pd.DataFrame, g: pd.Series, blocks: pd.Series, strata: str, permutations: int = 999):
+    from . import within_block_test
+    cols = [c for c in tab.columns if tab[c].notna().all() and tab[c].nunique() > 1]
+    if not cols:
+        return None
+    out = within_block_test(tab[cols].to_numpy(), g.loc[tab.index].to_numpy(), blocks.loc[tab.index].to_numpy(),
+                            permutations)
+    if out["n_blocks"] == 0:
+        return None
+    t = pd.DataFrame({"metric": cols, "test": f"permutation within {strata}", "pseudo_F": out["F"], "p": out["p"],
+                      f"n_{strata}": out["n_blocks"], "n_samples": out["n_samples"]})
+    for lv in out["levels"]:
+        t[f"within_difference_{lv}"] = out["means"].loc[lv].to_numpy()
+    return t
+
+
 def alpha(mdata, layer: str, group: str | None = None, env: list[str] | None = None, rank: str | None = None,
           env_unit: str = "auto", strata: str | None = None) -> Result:
     df = aggregate(mdata, layer, rank)
@@ -100,8 +116,12 @@ def alpha(mdata, layer: str, group: str | None = None, env: list[str] | None = N
                 res.caveats.append(f"Several samples per {strata}: group tests use the {len(ttab)} {strata} means of each "
                                    f"metric ({len(tab)} samples), because the {strata}s are the replicates.")
             else:
-                res.caveats.append(f"'{group}' varies within {strata}; group tests treat repeated samples as independent, "
-                                   f"so p-values are too small (paired tests are not implemented yet).")
+                within = _alpha_within(tab, tg, meta[strata], strata)
+                if within is not None:
+                    res.tables["within_block_tests"] = within
+                    res.caveats.append(f"'{group}' varies within {strata}: 'within_block_tests' compares each {strata} with "
+                                       f"itself (permutation within {strata}, D-031); the Kruskal-Wallis table treats "
+                                       f"repeated samples as independent and is shown for reference only.")
         tests = group_tests(ttab, tg)
         res.tables["alpha_group_tests"] = tests
         long = tab.join(meta[[group]]).melt(id_vars=group, var_name="metric", value_name="value")

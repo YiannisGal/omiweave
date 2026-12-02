@@ -6,7 +6,8 @@ authors:
   - family-names: Galiatsatos
     given-names: Ioannis
     affiliation: "University of Patras"
-version: 0.1.0.dev0
+version: 0.1.0
+date-released: 2026-12-02
 license: MIT
 repository-code: "https://github.com/YiannisGal/omiweave"
 keywords: [microbiome, multi-omics, metagenomics, amplicon, metaproteomics, integration]

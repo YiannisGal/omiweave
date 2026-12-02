@@ -151,8 +151,9 @@ All tables may be tab-separated or CSV, and gzipped (`.gz`). Samples in columns,
   they follow the same gradient.
 - **Repeated samples** (several per subject, site, core or plot): name the column in step 2. Tests of
   groups that are constant within a subject (e.g. diagnosis) then use the subjects as replicates.
-  For groups that change within a subject (e.g. visit), OmiWeave says that the p-values treat
-  repeated samples as independent.
+  For groups that change within a subject (e.g. visit, before and after a treatment), each
+  subject is compared with itself: subject differences do not enter, and the labels are shuffled
+  only within subjects for the p-value.
 - **Replicates of one measurement** (several samples share one chemistry value): environment tests
   average the community per measurement automatically and say so in the caveats.
 
