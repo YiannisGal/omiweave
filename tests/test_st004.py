@@ -1316,3 +1316,43 @@ def test_reads_from_folder_pairs_illumina_names(tmp_path):
     assert list(t["sample"]) == ["A1", "A1", "B", "C"] and list(t["run"]) == ["L001", "L002", "", ""]
     assert t.loc[2, "fastq_2"].endswith("B_2.fq.gz") and t.loc[3, "fastq_2"] == ""
     assert len(reads_from_folder(str(tmp_path), "metagenome", "ont")) == 7
+
+
+def test_st021_taxpasta_fixes(tmp_path):
+    """ST-021: kraken2_<db>-bracken is skipped when Bracken is a layer, skipped tables are named in the scan notes,
+    taxid 0 (unclassified) is removed (only-unclassified tables are skipped), and concordance skips flat layers."""
+    from omiweave.analysis.integration import concordance
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    (res / "taxpasta").mkdir(parents=True)
+    (res / "bracken").mkdir()
+    S = ["2611", "2612", "2613", "2614", "2615"]
+    b = pd.DataFrame({"name": ["Homo sapiens", "Escherichia coli"], "taxonomy_id": [9606, 562], "taxonomy_lvl": "S"})
+    for i, s in enumerate(S):
+        b[f"{s}_db1.bracken.tsv_num"] = [5 + i, 10 + 3 * i * i]
+        b[f"{s}_db1.bracken.tsv_frac"] = 0.5
+    b.to_csv(res / "bracken/bracken_db1_combined_reports.txt", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["0", "9606"], **{f"{s}_db1.bracken.kraken2.report": [3, 7] for s in S}}) \
+        .to_csv(res / "taxpasta/kraken2_db1-bracken.tsv", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["0"], **{f"{s}_db1.diamond": [9] for s in S}}) \
+        .to_csv(res / "taxpasta/diamond_db1.tsv", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["0", "562", "9606"], **{f"{s}_db2.centrifuge": [50, 10 + i, 40 - i]
+                                                       for i, s in enumerate(S)}}) \
+        .to_csv(res / "taxpasta/centrifuge_db2.tsv", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["0", "9606"], **{f"{s}_db3.kaijutable": [1, 4] for s in S}}) \
+        .to_csv(res / "taxpasta/kaiju_db3.tsv", sep="\t", index=False)
+    found, notes = scan(str(res))
+    assert sorted(f.name for f in found) == ["bracken_db1", "centrifuge_db2", "diamond_db1", "kaiju_db3"]
+    assert any("kraken2_db1-bracken.tsv not added: Bracken" in n for n in notes), notes
+    pd.DataFrame({"sample_id": S}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    from omiweave.wizard import layer_entry, make_config, save_config
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = load_config(save_config(make_config("tp", str(tmp_path / "samples.tsv"), "sample_id", [], [], layers,
+                                              base=str(tmp_path)), str(tmp_path)))
+    m = build_project(cfg)
+    assert "diamond_db1" not in m.mod                                   # only unclassified -> skipped
+    ce = m.mod["centrifuge_db2"]
+    assert "taxid 0" not in set(ce.var_names) and ce.n_vars == 2
+    assert any("Unclassified reads" in n and "50%" in n for n in ce.uns["omiweave"]["notes"])
+    r = concordance(m, permutations=19)
+    assert any("kaiju_db3" in c for c in r.caveats)                      # one feature: not compared, not failed

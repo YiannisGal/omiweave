@@ -115,8 +115,19 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
     for p in _all(folder, "**/taxpasta/*.tsv"):
         stem = os.path.basename(p)[:-4]
         tool, _, db = stem.partition("_")
-        if not db or (tool, db) in covered or (tool == "kraken2" and ("bracken", db) in covered):
+        if tool == "kraken2" and db.endswith("-bracken"):        # Kraken2 run started by Bracken (ST-021 G1)
+            db = db[: -len("-bracken")]
+        if not db:
+            continue
+        if (tool, db) in covered:
             used.add(p)
+            notes.append(f"taxpasta/{os.path.basename(p)} not added: the same {tool} profile is read from its "
+                         f"combined report (layer {tool}_{_slug(db)}).")
+            continue
+        if tool == "kraken2" and ("bracken", db) in covered:
+            used.add(p)
+            notes.append(f"taxpasta/{os.path.basename(p)} not added: Bracken re-estimates these Kraken2 counts for "
+                         f"database {db} (layer bracken_{_slug(db)}).")
             continue
         add(Found("nf-core/taxprofiler (taxpasta)", "taxpasta", _slug(stem), {"table": p},
                   f"{tool}, database {db}", options={"sample_suffix": [f"re:_{re.escape(db)}\\..*"]}))

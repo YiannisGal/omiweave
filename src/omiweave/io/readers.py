@@ -372,6 +372,18 @@ def read_taxpasta(table, level: str = "species", keep_samples=None, **_) -> Impo
     notes = []
     if "taxonomy_id" not in df.columns:
         raise ValueError(f"{table}: no taxonomy_id column; not a taxpasta table")
+    unclassified = df["taxonomy_id"].astype(str).str.strip() == "0"   # taxpasta: 0 = unclassified (ST-021 G3)
+    if unclassified.any():
+        sc = [c for c in df.columns if c not in meta_cols]
+        v = df[sc].apply(pd.to_numeric, errors="coerce").fillna(0)
+        tot = v.sum()
+        share = (v[unclassified.values].sum() / tot.where(tot > 0)).dropna()
+        df = df[~unclassified]
+        notes.append("Unclassified reads (taxonomy ID 0) removed" + (f": {share.median():.0%} of reads per sample "
+                     f"(median; range {share.min():.0%}–{share.max():.0%})" if len(share) else "")
+                     + "; relative abundances are of the classified reads.")
+        if df.empty:
+            raise EmptyLayer(f"{table}: only unclassified reads")
     if "rank" in df.columns:
         n0 = len(df)
         df = df[df["rank"].astype(str).str.lower() == level]

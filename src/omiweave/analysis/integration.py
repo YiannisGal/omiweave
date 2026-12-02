@@ -64,12 +64,19 @@ def concordance(mdata, layers: list[str] | None = None, permutations: int = 999,
             dms[lay] = distance_matrix(log_intensity(df).fillna(0), "euclidean")
         else:
             dms[lay] = distance_matrix(df, "aitchison")
+    flat = [lay for lay, dm in dms.items() if np.ptp(dm.condensed_form()) == 0 if dm.shape[0] > 1]
+    if flat:                         # one feature, or identical profiles: no distances to compare (ST-021 G4)
+        res.caveats.append(f"Not compared: {', '.join(flat)} (all samples equally distant: one feature or "
+                           f"identical profiles).")
+        layers = [lay for lay in layers if lay not in flat]
     rows = []
     for a, b in itertools.combinations(layers, 2):
         ids = sorted(set(dms[a].ids) & set(dms[b].ids))
         if len(ids) < 5:
             continue
         da, db = dms[a].filter(ids), dms[b].filter(ids)
+        if np.ptp(da.condensed_form()) == 0 or np.ptp(db.condensed_form()) == 0:
+            continue                 # flat on the shared samples
         with single_thread():
             r, p, _ = mantel(da, db, method="spearman", permutations=permutations, seed=seed)
         k = min(3, len(ids) - 2)
