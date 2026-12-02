@@ -1,0 +1,26 @@
+# Upstream pipelines → OmiWeave inputs
+
+OmiWeave starts where read processing ends (D-001). Each row is one **layer** in the project YAML.
+
+| Data | Platform / reads | Upstream pipeline (suggested) | Output file | `format` | `omic` / `assay` / `feature_type` |
+|---|---|---|---|---|---|
+| 16S/18S/ITS full-length amplicons | ONT, long | ont16s (Emu) | `emu/emu-combined-genus-counts.tsv` | `emu` | DNA / amplicon / taxon |
+| 16S/ITS amplicons | Illumina, short | nf-core/ampliseq, QIIME2, DADA2, MetaXplore inputs | ASV/OTU table (+ taxonomy, tree) | `otu_table` | DNA / amplicon / taxon |
+| 16S full-length amplicons | PacBio HiFi, long | nf-core/ampliseq (`--pacbio`), DADA2 | ASV table (+ taxonomy) | `otu_table` | DNA / amplicon / taxon |
+| Metagenome read profiles | any | Kraken2+Bracken / MetaPhlAn / sylph | Bracken combined or per-sample files / MetaPhlAn merged (2–4, .gz) / table | `bracken` / `metaphlan` / `feature_table` | DNA / metagenome / taxon |
+| MAG abundance + quality + taxonomy | ONT (ont-mag-workflow), Illumina or hybrid (nf-core/mag) | CoverM, CheckM2, GTDB-Tk | `coverm genome` table, `quality_report.tsv`, `gtdbtk.*.summary.tsv` | `coverm` (+`checkm2`, `gtdbtk`) | DNA / mag / genome |
+| MAG functions | any | DRAM, KofamScan | DRAM `annotations.tsv` or a KO × genome count matrix → derived `<layer>_ko` | `genome_functions:` (alias `dram:`) on the MAG layer | DNA / mag / function |
+| Metagenome functions | any | HUMAnN, eggNOG/KofamScan + counts | KO/pathway table | `humann` / `ko_table` | DNA / metagenome / function |
+| Metatranscriptome | Illumina, ONT cDNA | nf-core/metatdenovo, SqueezeMeta, HUMAnN | gene counts + gene→KO, or KO table | `featurecounts`/`salmon` + `feature_annotation` + `aggregate_by: KO`, or `humann` | RNA / metatranscriptome / function |
+| Isolate / single-species transcriptome | any | nf-core/rnaseq | featureCounts / Salmon | `featurecounts` / `salmon` | RNA / transcriptome / gene |
+| Metaproteome / proteome | MS | MaxQuant, FragPipe, quantms | `proteinGroups.txt` / `combined_protein.tsv` (+ protein→KO) | `maxquant` / `fragpipe` | protein / metaproteome / function |
+| Metabolome | MS/NMR | any | feature table | `metabolite_table` | metabolite / metabolome / metabolite |
+| Isolates | — | culturomics + genome QC | isolate table (`isolate_id`, `taxonomy`, optional `linked_mag`, `best_otu`) | `isolates:` key | — |
+| Environment | — | — | sample table columns | `samples:` + `environment:` | — |
+
+**Hybrid and mixed read types:** a hybrid MAG set is one layer with `read_type: hybrid`.
+The same samples sequenced on two platforms are two layers; `method_comparison` then quantifies
+how they differ at a shared rank.
+
+**Making function layers comparable across DNA, RNA and protein:** annotate all three to the same
+identifiers (KEGG KO recommended) so `activity` can compute RNA/DNA and protein/RNA ratios.

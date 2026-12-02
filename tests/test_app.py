@@ -1,0 +1,137 @@
+"""The web app: every page renders without exceptions on the demo project (Streamlit AppTest)."""
+import warnings
+
+import pytest
+
+warnings.filterwarnings("ignore")
+st_testing = pytest.importorskip("streamlit.testing.v1")
+
+
+def _page(name: str, results_dir: str | None = None):
+    import tempfile
+    import streamlit as st
+    from omiweave.app import pages, ui
+    from omiweave.config import load_config
+    from omiweave.demo import make_demo
+    from omiweave.model import build_project
+    if "mdata" not in st.session_state:
+        st.session_state["mdata"] = build_project(load_config(make_demo(tempfile.mkdtemp())))
+        st.session_state["results_dir"] = results_dir
+    st.session_state["_pages"] = {}
+    ui.inject_css()
+    pages.sidebar_settings()
+    getattr(pages, name)()
+
+
+@pytest.fixture(scope="module")
+def results_dir(tmp_path_factory):
+    from omiweave.config import load_config
+    from omiweave.demo import make_demo
+    from omiweave.model import build_project, save_project
+    from omiweave.pipeline import run_all
+    d = tmp_path_factory.mktemp("appres")
+    m = build_project(load_config(make_demo(str(d / "demo"))))
+    out = d / "res"
+    run_all(m, str(out), only=["composition", "beta", "network"])
+    save_project(m, str(out / "project.h5mu"))
+    return str(out)
+
+
+@pytest.mark.parametrize("name", ["page_overview", "page_explore", "page_networks", "page_integration"])
+def test_pages_render(name):
+    at = st_testing.AppTest.from_function(_page, args=(name,), default_timeout=180)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.markdown, "page rendered nothing"
+
+
+def test_results_page_reads_folder(results_dir):
+    at = st_testing.AppTest.from_function(_page, args=("page_results", results_dir), default_timeout=180)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Composition" in m.value for m in at.markdown)
+
+
+def test_network_page_builds(results_dir):
+    at = st_testing.AppTest.from_function(_page, args=("page_networks",), default_timeout=180)
+    at.run()
+    [b for b in at.button if b.label == "Build network"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("attraction" in m.value for m in at.markdown)
+
+
+def test_open_folder_finds_project(results_dir):
+    from omiweave.app.pages import _find_project
+    h5, res = _find_project(results_dir)
+    assert h5.endswith("project.h5mu") and res == results_dir
+
+
+def _plain(name: str):
+    import streamlit as st
+    from omiweave.app import pages, ui, wizard_page  # noqa: F401
+    st.session_state["_pages"] = {}
+    ui.inject_css()
+    fn = getattr(wizard_page, name) if name == "page_new" else getattr(pages, name)
+    fn()
+
+
+def test_open_and_guide_pages_without_project():
+    for name in ["page_open", "page_guide"]:
+        at = st_testing.AppTest.from_function(_plain, args=(name,), default_timeout=120)
+        at.run()
+        assert not at.exception, [e.value for e in at.exception]
+    assert any("Words you will meet" in str(p.options) for p in at.get("button_group")) or at.markdown
+
+
+def test_guide_docs_copy_is_current():
+    import os
+    from omiweave.guide import render
+    docs = os.path.join(os.path.dirname(__file__), "..", "docs", "guide.md")
+    assert open(docs, encoding="utf-8").read() == render(), "docs/guide.md is stale: python -m omiweave.guide > docs/guide.md"
+
+
+def test_wizard_end_to_end(tmp_path):
+    """New project from the gut demo files given as paths: samples, two layers, settings, run."""
+    from omiweave.demo import write_demo
+    src = tmp_path / "files"
+    write_demo(str(src), "gut")
+    folder = tmp_path / "proj"
+    at = st_testing.AppTest.from_function(_plain, args=("page_new",), default_timeout=300)
+    at.run()
+    at.text_input(key="wz_name").input("cohort test").run()
+    at.text_input(key="wz_folder_cohort_test").set_value(str(folder)).run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    # step 2: sample table by path
+    at.radio(key="wz_samples_how").set_value("Path on this computer").run()
+    at.text_input(key="wz_samples_path").input(str(src / "samples.tsv")).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.selectbox(key="wz_id").value == "sample_id"
+    at.multiselect(key="wz_groups").set_value(["diagnosis"]).run()
+    at.selectbox(key="wz_strata").set_value("subject").run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    # step 3: two layers, format detected from the file
+    for i, (fname, extra) in enumerate([("asv_table.tsv", "asv_taxonomy.tsv"), ("metaphlan_merged.tsv", None)]):
+        at.radio(key=f"wz_l{i}_table_how").set_value("Path on this computer").run()
+        at.text_input(key=f"wz_l{i}_table_path").input(str(src / fname)).run()
+        if extra:
+            at.radio(key=f"wz_l{i}_amplicon_table_taxonomy_how").set_value("Path on this computer").run()
+            at.text_input(key=f"wz_l{i}_amplicon_table_taxonomy_path").input(str(src / extra)).run()
+        [b for b in at.button if b.label == "Check and add this layer"][0].click().run()
+        assert not at.exception, [e.value for e in at.exception]
+        assert not at.error, [e.value for e in at.error]
+        assert any("samples matched" in s.value for s in at.success), "check message not shown (ST-014 G3)"
+    assert set(at.session_state["wz"]["layers"]) == {"amplicon", "mg_taxa"}
+    assert at.session_state["wz"]["layers"]["amplicon"]["check"]["n_samples"] == 48
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    at.toggle(key="wz_net").set_value(False).run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    assert not at.error, [e.value for e in at.error]
+    [b for b in at.button if b.label.startswith("Build the project")][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert not at.error, [e.value for e in at.error]
+    assert (folder / "omiweave.yaml").exists() and (folder / "results" / "omiweave_report.html").exists()
+    assert any("analyses done" in s.value for s in at.success)
+    from omiweave.config import load_config
+    cfg = load_config(str(folder / "omiweave.yaml"))
+    assert cfg.analysis["strata"] == "subject" and cfg.groups == ["diagnosis"]
+    assert cfg.analysis["permutations"] == 199 and cfg.analysis["mofa"] is False   # quick first look (default)

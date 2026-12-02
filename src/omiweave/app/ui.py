@@ -1,0 +1,237 @@
+"""Shared look and building blocks of the OmiWeave web app.
+
+Visual idea: a lagoon sediment core. The project's layers are drawn as strata at the top of every
+page (one band per layer, surface to depth), the palette comes from porewater, lagoon water, silt
+and sulfur. Colours and fonts are defined once here; the Streamlit theme flags in `cli.web_app`
+use the same values.
+"""
+from __future__ import annotations
+
+import html
+
+import pandas as pd
+import streamlit as st
+
+PAPER = "#F2F5F3"      # porewater: page background
+PANEL = "#E4EAE6"      # slightly darker panels, sidebar
+INK = "#17262B"        # text
+LAGOON = "#1D6A6E"     # primary: links, active controls
+SULFUR = "#C79A1E"     # highlight: the current selection only
+SILT = "#7D7266"       # secondary text
+RULE = "#CFD8D2"       # hairlines
+STRATA = ["#B4CCC6", "#7FA6A2", "#4F8382", "#8E8272", "#6F6254", "#4E4238", "#342C26"]   # surface -> depth
+
+
+def strata_colours(n: int) -> list[str]:
+    """n colours running continuously from the surface to the deepest stratum."""
+    if n <= 1:
+        return STRATA[:1]
+    out = []
+    for i in range(n):
+        x = i * (len(STRATA) - 1) / (n - 1)
+        a, t = int(x), x - int(x)
+        b = min(a + 1, len(STRATA) - 1)
+        ca = [int(STRATA[a][j:j + 2], 16) for j in (1, 3, 5)]
+        cb = [int(STRATA[b][j:j + 2], 16) for j in (1, 3, 5)]
+        out.append("#" + "".join(f"{round(u + (v - u) * t):02X}" for u, v in zip(ca, cb)))
+    return out
+
+FONT_FACES = "".join(
+    f"@font-face {{ font-family: '{fam}'; font-style: normal; font-weight: {w}; font-display: swap; "
+    f"src: url('app/static/fonts/{file}') format('woff2'); }}\n"
+    for fam, w, file in [("IBM Plex Sans", 400, "ibm-plex-sans-latin-400-normal.woff2"),
+                         ("IBM Plex Sans", 500, "ibm-plex-sans-latin-500-normal.woff2"),
+                         ("IBM Plex Sans", 600, "ibm-plex-sans-latin-600-normal.woff2"),
+                         ("Spectral", 500, "spectral-latin-500-normal.woff2"),
+                         ("Spectral", 600, "spectral-latin-600-normal.woff2")])
+
+CSS = f"""
+<style>
+{FONT_FACES}
+.stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp textarea, .stApp button, .stApp td, .stApp th,
+.stApp [data-testid="stMarkdownContainer"], .stApp [data-testid="stWidgetLabel"], .stApp [data-testid="stSidebarNav"] span {{
+  font-family: 'IBM Plex Sans', 'DejaVu Sans', 'Segoe UI', system-ui, sans-serif;
+}}
+.stApp h1, .stApp h2, .stApp h3 {{ font-family: 'Spectral', Georgia, 'DejaVu Serif', serif !important; color: {INK};
+  letter-spacing: -0.01em; }}
+.stApp h1 {{ font-weight: 600; font-size: 2.15rem; line-height: 1.15; padding-bottom: 0.3rem; }}
+.stApp h2 {{ font-weight: 500; font-size: 1.45rem; padding-top: 0.6rem; }}
+.stApp h3 {{ font-weight: 500; font-size: 1.15rem; }}
+.block-container {{ padding-top: 2.4rem; max-width: 1280px; }}
+.stApp p, .stApp li {{ max-width: 78ch; }}
+[data-testid="stSidebarNavSeparator"] {{ display: none; }}
+.stMain [data-testid="stPageLink"] a {{ padding-left: 0; }}
+.stMain [data-testid="stPageLink"] a p {{ color: {LAGOON}; font-weight: 500; text-decoration: underline;
+  text-underline-offset: 3px; text-decoration-thickness: 1px; }}
+.ox-log li {{ font-size: 0.86rem; color: {SILT}; margin: 0.1rem 0; }}
+/* the core: one band per layer */
+.ox-core {{ display: flex; flex-direction: column; border: 1px solid {RULE}; border-radius: 6px; overflow: hidden;
+           margin: 0.2rem 0 1.4rem 0; }}
+.ox-band {{ display: grid; grid-template-columns: 14rem 1fr auto; gap: 1rem; align-items: baseline;
+           padding: 0.42rem 0.9rem; color: #fff; font-size: 0.86rem; }}
+.ox-band.light {{ color: {INK}; }}
+.ox-band b {{ font-weight: 600; }}
+.ox-band .ox-meta {{ opacity: 0.85; }}
+.ox-band .ox-n {{ font-variant-numeric: tabular-nums; opacity: 0.9; }}
+.ox-band.active {{ box-shadow: inset 6px 0 0 {SULFUR}; }}
+.ox-core.compact .ox-band {{ padding: 0.12rem 0.9rem; font-size: 0.78rem; }}
+.ox-core.compact .ox-band.active {{ padding: 0.32rem 0.9rem; font-size: 0.86rem; }}
+.ox-core-caption {{ color: {SILT}; font-size: 0.8rem; margin: -1rem 0 1.2rem 0; }}
+
+/* result blocks */
+.ox-summary {{ border-left: 3px solid {LAGOON}; padding: 0.2rem 0 0.2rem 0.9rem; margin: 0.4rem 0 0.8rem 0; }}
+.ox-summary p {{ margin: 0.25rem 0; }}
+.ox-caveats {{ border-left: 3px solid {SULFUR}; padding: 0.2rem 0 0.2rem 0.9rem; margin: 0.2rem 0 1rem 0;
+              color: #5b4a17; font-size: 0.9rem; }}
+.ox-caveats p {{ margin: 0.2rem 0; }}
+.ox-skip {{ color: {SILT}; border: 1px dashed {RULE}; border-radius: 6px; padding: 0.7rem 0.9rem; }}
+.ox-lede {{ color: {SILT}; font-size: 1.02rem; max-width: 70ch; margin-top: -0.4rem; }}
+.ox-status-ok {{ color: {LAGOON}; font-weight: 500; }}
+.ox-status-failed {{ color: #9b2f3f; font-weight: 600; }}
+.ox-status-skipped {{ color: {SILT}; }}
+[data-testid="stSidebar"] {{ background: {PANEL}; }}
+:focus-visible {{ outline: 2px solid {SULFUR} !important; outline-offset: 2px; }}
+@media (max-width: 760px) {{ .ox-band {{ grid-template-columns: 1fr; gap: 0.1rem; }} }}
+@media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
+</style>
+"""
+
+
+def inject_css() -> None:
+    st.markdown(CSS, unsafe_allow_html=True)
+
+
+def _light(hex_colour: str) -> bool:
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150
+
+
+def _samples(mdata, lay: str) -> str:
+    n, total = mdata.mod[lay].n_obs, mdata.n_obs
+    return f"{n} samples" if n == total else f"{n} of {total} samples"
+
+
+def core(mdata, active: str | None = None, compact: bool = False) -> None:
+    """The project drawn as a sediment core: one band per layer, in the order of the project."""
+    from omiweave.model import layer_info
+    rows = []
+    colours = strata_colours(len(mdata.mod))
+    for i, lay in enumerate(mdata.mod):
+        info = layer_info(mdata, lay)
+        colour = colours[i]
+        method = ", ".join(x for x in [info.get("assay"), info.get("marker") or None, info.get("platform")] if x and x != "other") \
+            or ", ".join(x for x in [info.get("omic"), info.get("feature_type")] if x)
+        cls = "ox-band" + (" light" if _light(colour) else "") + (" active" if lay == active else "")
+        rows.append(f'<div class="{cls}" style="background:{colour}"><span><b>{html.escape(lay)}</b></span>'
+                    f'<span class="ox-meta">{html.escape(method)}</span>'
+                    f'<span class="ox-n">{_samples(mdata, lay)} × {mdata.mod[lay].n_vars} features</span></div>')
+    st.markdown(f'<div class="ox-core{" compact" if compact else ""}" role="list" aria-label="Layers of this project">'
+                + "".join(rows) + "</div>",
+                unsafe_allow_html=True)
+
+
+def link(page: str, label: str) -> None:
+    """Link to another page of the app (skipped when the page is not registered, e.g. in tests)."""
+    target = st.session_state.get("_pages", {}).get(page)
+    if target is not None:
+        st.page_link(target, label=label)
+
+
+def title(text: str, lede: str | None = None) -> None:
+    st.markdown(f"# {text}")
+    if lede:
+        st.markdown(f'<p class="ox-lede">{html.escape(lede)}</p>', unsafe_allow_html=True)
+
+
+def _paragraphs(items: list[str]) -> str:
+    return "".join(f"<p>{html.escape(str(x))}</p>" for x in items)
+
+
+def show_text(summary: list[str], caveats: list[str]) -> None:
+    if summary:
+        st.markdown(f'<div class="ox-summary">{_paragraphs(summary)}</div>', unsafe_allow_html=True)
+    if caveats:
+        with st.expander(f"What this result does not show ({len(caveats)})", expanded=False):
+            st.markdown(f'<div class="ox-caveats">{_paragraphs(caveats)}</div>', unsafe_allow_html=True)
+
+
+def how_to_read(analysis: str) -> None:
+    """The guide's note for this analysis (omiweave.guide.ANALYSIS_HELP), folded."""
+    from omiweave.guide import ANALYSIS_HELP, analysis_help_md
+    if analysis in ANALYSIS_HELP:
+        with st.expander("How to read this"):
+            st.markdown(analysis_help_md(analysis))
+
+
+def style_figure(fig):
+    fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      font=dict(family="IBM Plex Sans, Segoe UI, sans-serif", color=INK))
+    return fig
+
+
+def show(make, key: str = "") -> None:
+    """Run an analysis (zero-argument callable) and display its Result: summary, figures,
+    caveats (folded), tables with downloads. Analyses that do not apply say why."""
+    from omiweave.analysis import Skip
+    try:
+        with st.spinner("Computing…"):
+            res = make()
+    except Skip as why:
+        st.markdown(f'<div class="ox-skip">Not applicable here: {html.escape(str(why))}</div>', unsafe_allow_html=True)
+        return
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"This analysis stopped with an error: {type(exc).__name__}: {exc}")
+        return
+    show_text(res.summary, res.caveats)
+    how_to_read(res.name)
+    figures(res.figures, f"{key}{res.name}_{id(res)}")
+    downloads(res.tables, f"{key}{res.name}_{id(res)}")
+
+
+FIGURE_NAMES = {"network": "All edges", "network_attraction": "Attraction", "network_repulsion": "Repulsion",
+                "zi_pi": "Node roles", "module_environment": "Modules and environment", "stacked_bar": "By sample",
+                "group_heatmap": "By group", "envfit_pcoa": "Ordination with fitted variables", "dbrda": "db-RDA",
+                "feature_env_heatmap": "Taxa and environment", "alpha_by_group": "By group",
+                "alpha_env_heatmap": "Against environment", "score_by_group": "By group", "score_vs_env": "Against environment"}
+FIRST = ["network_attraction", "network_repulsion", "network"]
+
+
+def _fig_label(name: str) -> str:
+    if name in FIGURE_NAMES:
+        return FIGURE_NAMES[name]
+    return name.replace("_", " ").replace("pcoa", "PCoA").replace("nmds", "NMDS").capitalize()
+
+
+def figures(figs: dict, key: str) -> None:
+    """One figure: shown directly. Several: one tab each (attraction/repulsion first for networks)."""
+    names = sorted(figs, key=lambda n: (FIRST.index(n) if n in FIRST else len(FIRST), list(figs).index(n)))
+    if not names:
+        return
+    if len(names) == 1:
+        st.plotly_chart(style_figure(figs[names[0]]), width="stretch", key=f"{key}_{names[0]}")
+        return
+    for tab, n in zip(st.tabs([_fig_label(n) for n in names]), names):
+        with tab:
+            st.plotly_chart(style_figure(figs[n]), width="stretch", key=f"{key}_{n}")
+
+
+def downloads(tables: dict, key: str) -> None:
+    graph = {k: v for k, v in tables.items() if k.startswith("graphml")}
+    data = {k: v for k, v in tables.items() if not k.startswith("graphml")}
+    if graph:
+        cols = st.columns(len(graph))
+        for c, (k, v) in zip(cols, graph.items()):
+            fname = "network" + k[len("graphml"):] + ".graphml"
+            c.download_button(f"Download {fname}", v.iloc[0, 0], file_name=fname, key=f"g_{key}_{k}")
+    if data:
+        with st.expander(f"Tables ({len(data)})"):
+            pick = st.selectbox("Table", list(data), key=f"t_{key}")
+            t = data[pick]
+            st.caption(f"{t.shape[0]} rows × {t.shape[1]} columns")
+            st.dataframe(t, width="stretch", height=min(420, 38 + 35 * len(t)))
+            st.download_button(f"Download {pick}.tsv", t.to_csv(sep="\t"), file_name=f"{pick}.tsv", key=f"d_{key}_{pick}")
+
+
+def status_counts(index: list[dict]) -> dict:
+    s = pd.Series([e.get("status") for e in index])
+    return {k: int((s == k).sum()) for k in ["ok", "skipped", "failed"]}

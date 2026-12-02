@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OmiWeave report: {{ project }}</title>
+{{ plotly_js | safe }}
+<style>
+  :root { --ink:#1f2a33; --muted:#5f6b75; --line:#e3e6e8; --accent:#3B6E8F; --warn:#9a6a1c; --bad:#a3364b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.55 -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:#fafaf8; }
+  nav { position:fixed; top:0; left:0; bottom:0; width:270px; overflow:auto; padding:22px 18px; background:#fff; border-right:1px solid var(--line); font-size:13px; }
+  nav h1 { font-size:18px; margin:0 0 4px; } nav .proj { color:var(--muted); margin-bottom:16px; }
+  nav a { display:block; color:var(--ink); text-decoration:none; padding:3px 0; } nav a:hover { color:var(--accent); }
+  nav .sec { margin-top:14px; font-weight:600; font-size:12px; color:var(--muted); }
+  main { margin-left:270px; padding:28px 40px 80px; max-width:1300px; }
+  section.analysis { background:#fff; border:1px solid var(--line); border-radius:8px; padding:20px 24px; margin:0 0 22px; }
+  h2 { font-size:19px; margin:0 0 10px; } h3 { font-size:15px; margin:18px 0 6px; color:var(--muted); }
+  ul.sum li { margin:3px 0; } ul.cav li { color:var(--warn); margin:3px 0; }
+  .failed { border-color:#e9c3cb; } .failed h2 { color:var(--bad); }
+  table.layers { border-collapse:collapse; width:100%; font-size:13px; }
+  table.layers th, table.layers td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; }
+  .files { font-size:12px; color:var(--muted); } code { font-size:12px; }
+  .fig { margin:10px 0; }
+</style>
+</head>
+<body>
+<nav>
+  <h1>OmiWeave</h1>
+  <div class="proj">{{ project }} · {{ generated }}</div>
+  <a href="#overview">Overview</a>
+  {% for sec, items in sections %}
+    <div class="sec">{{ sec }}</div>
+    {% for e in items %}<a href="#a{{ e.id }}">{% if e.status == 'failed' %}⚠ {% endif %}{{ e.short }}</a>{% endfor %}
+  {% endfor %}
+  {% if skipped %}<div class="sec">Not run</div><a href="#skipped">{{ skipped|length }} analyses not applicable</a>{% endif %}
+</nav>
+<main>
+<section class="analysis" id="overview">
+  <h2>Overview</h2>
+  <p>{{ n_samples }} samples, {{ layers|length }} layers. Groups: {{ groups|join(", ") or "none" }}. Environmental variables: {{ env|join(", ") or "none" }}.</p>
+  <p>Analyses: <b>{{ counts.ok }}</b> run, {{ counts.skipped }} not applicable to this project (listed at the end){% if counts.failed %}, <b style="color:var(--bad)">{{ counts.failed }} failed</b>{% endif %}.</p>
+  <table class="layers">
+    <tr><th>Layer</th><th>Assay</th><th>Omic</th><th>Platform</th><th>Reads</th><th>Values</th><th>Samples</th><th>Features</th><th>Source</th></tr>
+    {% for l in layers %}<tr><td><b>{{ l.name }}</b></td><td>{{ l.assay }}</td><td>{{ l.omic }}</td><td>{{ l.platform }}</td><td>{{ l.read_type }}</td><td>{{ l.kind }}</td><td>{{ l.n_obs }}</td><td>{{ l.n_vars }}</td><td><code>{{ l.source }}</code></td></tr>{% endfor %}
+  </table>
+  <h3>Build log</h3>
+  <ul class="sum">{% for b in build_log %}<li>{{ b }}</li>{% endfor %}</ul>
+  <p class="files">OmiWeave {{ version }} · results in <code>{{ outdir }}</code> · every table shown here is also a TSV file.</p>
+</section>
+{% for sec, items in sections %}
+  {% for e in items %}
+  <section class="analysis {{ 'failed' if e.status != 'ok' }}" id="a{{ e.id }}">
+    <h2>{{ e.title }}</h2>
+    {% if e.status == 'failed' %}<p>This analysis stopped with an error, so it has no result. Error: <code>{{ e.error }}</code>.
+      Please report it with <code>results_index.json</code>; the traceback is stored there.</p>{% endif %}
+    {% if e.summary %}<ul class="sum">{% for s in e.summary %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
+    {% if e.caveats %}<ul class="cav">{% for s in e.caveats %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
+    {% for f in e.fig_html %}<div class="fig">{{ f | safe }}</div>{% endfor %}
+    {% if e.tables %}<p class="files">Tables: {% for t in e.tables %}<a href="{{ t }}">{{ t.split('/')[-1] }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+  </section>
+  {% endfor %}
+{% endfor %}
+{% if skipped %}
+<section class="analysis" id="skipped">
+  <h2>Analyses not applicable to this project</h2>
+  <p>These analyses were planned but their preconditions do not hold (for example too few samples or groups, or layers without
+  shared samples). They were not run; nothing is missing from the results above.</p>
+  <table class="layers">
+    <tr><th>Analysis</th><th>Layer(s)</th><th>Reason</th></tr>
+    {% for s in skipped %}<tr><td>{{ s.analysis }}</td><td><code>{{ s.tag }}</code></td><td>{{ s.reason }}</td></tr>{% endfor %}
+  </table>
+</section>
+{% endif %}
+</main>
+</body>
+</html>

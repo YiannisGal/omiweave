@@ -1,0 +1,425 @@
+"""Readers for the output formats of common upstream tools.
+
+Every reader returns an `Imported` object: a features x samples table of values
+and a feature-annotation table. Readers never normalise; they record what kind
+of values they produced (`kind`) so later steps can choose valid methods.
+
+Supported `format` values are listed in READERS at the bottom of this file.
+"""
+from __future__ import annotations
+
+import glob
+import gzip
+import io
+import os
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from ..taxonomy import RANK_COLUMN_NAMES, RANKS, UNASSIGNED, label_at_rank, taxonomy_from_columns, taxonomy_table
+
+# What the values mean; decides which methods are valid (CLAUDE.md §3, D-004, D-014).
+KINDS = {"counts", "estimated_counts", "relative", "intensity", "coverage", "presence", "spectral_counts"}
+
+
+@dataclass
+class Imported:
+    values: pd.DataFrame            # features x samples
+    var: pd.DataFrame               # features x annotation columns
+    kind: str = "counts"            # one of KINDS
+    notes: list[str] = field(default_factory=list)
+    sample_info: pd.DataFrame | None = None   # samples x per-sample layer facts (e.g. CoverM mapped fraction)
+
+
+def _sep_for(path: str) -> str:
+    base = path[:-3] if path.endswith(".gz") else path
+    return "," if base.endswith(".csv") else "\t"
+
+
+def _read_table(path: str, **kw) -> pd.DataFrame:
+    """Tab- or comma-separated table; gzip is detected from the name (.gz)."""
+    return pd.read_csv(path, sep=_sep_for(path), comment=kw.pop("comment", None), **kw)
+
+
+def _open_text(path: str):
+    return gzip.open(path, "rt", encoding="utf-8") if path.endswith(".gz") else open(path, encoding="utf-8")
+
+
+def _paths(spec) -> list[str]:
+    """A path, a glob pattern or a list of either -> sorted list of existing files."""
+    items = spec if isinstance(spec, (list, tuple)) else [spec]
+    out: list[str] = []
+    for it in items:
+        it = str(it)
+        hits = sorted(glob.glob(it)) if any(ch in it for ch in "*?[") else [it]
+        out += hits
+    if not out:
+        raise FileNotFoundError(f"no files match {spec}")
+    return out
+
+
+def _concat_annotation(spec, index_col: str) -> pd.DataFrame:
+    """Read one or several annotation tables (e.g. GTDB-Tk bac120 + ar53) into one,
+    first occurrence of an ID wins."""
+    frames = []
+    for p in _paths(spec):
+        t = _read_table(p)
+        t = t.set_index(index_col if index_col in t.columns else t.columns[0])
+        t.index = t.index.astype(str)
+        frames.append(t)
+    t = pd.concat(frames)
+    return t[~t.index.duplicated()]
+
+
+def _column_filter(first: str, keep, rename=lambda c: c):
+    """usecols callable: the feature column plus the sample columns whose (renamed) name is in
+    `keep`; everything when keep is None. Reading only the samples of the sample table keeps
+    memory proportional to the project, not to the public table (ST-005 N8)."""
+    if keep is None:
+        return None
+    keep = set(map(str, keep))
+    return lambda c: c == first or rename(str(c)) in keep
+
+
+def _numeric_columns(df: pd.DataFrame, exclude: set[str]) -> list[str]:
+    return [c for c in df.columns if c not in exclude and pd.api.types.is_numeric_dtype(df[c])]
+
+
+def _attach_taxonomy(var: pd.DataFrame, taxonomy: str | None) -> pd.DataFrame:
+    if not taxonomy:
+        return var
+    t = _read_table(taxonomy)
+    t = t.set_index(t.columns[0])
+    t.index = t.index.astype(str)
+    tax = taxonomy_table(t)
+    var = var.drop(columns=[c for c in RANKS if c in var.columns])
+    return var.join(tax, how="left")
+
+
+# ---------------------------------------------------------------- generic tables
+def read_feature_table(table: str, taxonomy: str | None = None, kind: str = "counts",
+                       feature_column: str | None = None, split_feature_id: str | None = None,
+                       drop_features: list[str] | None = None, keep_samples=None, **_) -> Imported:
+    """Feature table: first column = feature ID, numeric columns = samples.
+    Non-numeric columns (e.g. 'taxonomy', 'Taxon', rank names) become annotation.
+    Covers MetaXplore/QIIME2/DADA2/mothur exports and generic KO/gene tables.
+    split_feature_id: separator between ID and description in the ID column
+    (e.g. ': ' for 'K00003: homoserine dehydrogenase'); drop_features: IDs to remove
+    (e.g. [UNGROUPED, UNMAPPED])."""
+    usecols = None
+    if keep_samples is not None:
+        head = _read_table(table, comment=None, nrows=5)
+        numeric = set(_numeric_columns(head, exclude=set())) - {head.columns[0]}
+        keep = set(map(str, keep_samples))
+        usecols = [c for c in head.columns if c not in numeric or str(c) in keep]
+    df = _read_table(table, comment=None, usecols=usecols)
+    if df.columns[0].startswith("#"):
+        df = df.rename(columns={df.columns[0]: df.columns[0].lstrip("# ")})
+    fcol = feature_column or df.columns[0]
+    df[fcol] = df[fcol].astype(str)
+    if split_feature_id:
+        parts = df[fcol].str.split(split_feature_id, n=1, regex=False)
+        df["description"] = parts.str[1]
+        df[fcol] = parts.str[0].str.strip()
+    if drop_features:
+        df = df[~df[fcol].isin([str(x) for x in drop_features])]
+    df = df.set_index(fcol)
+    samples = _numeric_columns(df, exclude=set())
+    values = df[samples].astype(float)
+    var = df[[c for c in df.columns if c not in samples]].copy()
+    tax = taxonomy_from_columns(var)
+    if tax is None:
+        for c in ["taxonomy", "Taxon", "Taxonomy", "lineage"]:
+            if c in var.columns:
+                tax = taxonomy_table(var[c])
+                break
+    if tax is not None:
+        var = var.drop(columns=[c for c in var.columns if c.lower() in set(RANKS) | {"kingdom"}], errors="ignore")
+        var = var.join(tax)
+    var = _attach_taxonomy(var, taxonomy)
+    return Imported(values, var, kind)
+
+
+def read_emu(table: str, min_count: float = 1.0, **_) -> Imported:
+    """ont16s / Emu `emu-combined-<rank>[-counts].tsv`: rank columns + sample columns.
+    Features are named at the table's deepest rank; rows without a name at that rank
+    become '<deepest assigned taxon> (<rank>) unclassified' (D-013).
+    `-counts` tables hold EM *estimated* read counts (non-integer): kind
+    'estimated_counts', values < min_count set to 0 (D-014)."""
+    df = _read_table(table)
+    tax = taxonomy_from_columns(df)
+    if tax is None:
+        raise ValueError(f"Emu table without rank columns: {table}")
+    rank_cols = {c for c in df.columns if c.lower() in RANK_COLUMN_NAMES}
+    samples = [c for c in _numeric_columns(df, exclude={"tax_id"} | rank_cols)]
+    deepest = [r for r in RANKS if tax[r].notna().any()]
+    labels = label_at_rank(tax, deepest[-1]) if deepest else pd.Series(UNASSIGNED, index=df.index)
+    values = df[samples].fillna(0).astype(float)
+    values.index = pd.Index(labels.values, name=None)
+    values = values.groupby(level=0).sum()
+    tax.index = pd.Index(labels.values, name=None)
+    tax = tax[~tax.index.duplicated()].loc[values.index]
+    tax.loc[tax.index == UNASSIGNED, :] = None
+    notes = []
+    if "counts" in os.path.basename(table):
+        kind = "estimated_counts"
+        small = int(((values > 0) & (values < min_count)).to_numpy().sum())
+        values = values.where(values >= min_count, 0.0)
+        notes.append(f"Emu estimated counts (EM, non-integer): {small} non-zero values < {min_count} set to 0.")
+    else:
+        kind = "relative"
+    values.columns = [str(c) for c in values.columns]
+    return Imported(values, tax, kind, notes)
+
+
+def read_bracken(table, sample_pattern: str = r"(_bracken.*)?(\.(tsv|txt|bracken))?(\.gz)?$", **_) -> Imported:
+    """Bracken output. Either the `combine_bracken_outputs.py` table (name, taxonomy_id,
+    taxonomy_lvl, <s>.bracken_num, <s>.bracken_frac) or one/several per-sample Bracken
+    files (name, taxonomy_id, taxonomy_lvl, ..., new_est_reads, fraction_total_reads);
+    for per-sample files the sample name is the file name minus `sample_pattern`.
+    Uses read numbers."""
+    cols, lvl, ids = {}, "S", {}
+    for path in _paths(table):
+        df = _read_table(path)
+        df.index = df["name"].astype(str).str.strip()
+        lvl = str(df["taxonomy_lvl"].iloc[0]).upper() if "taxonomy_lvl" in df.columns and len(df) else lvl
+        if "taxonomy_id" in df.columns:
+            ids.update(df["taxonomy_id"].to_dict())
+        num = [c for c in df.columns if c.endswith("_num")]
+        if num:
+            for c in num:
+                cols[re.sub(r"\.bracken_num$|_num$", "", c)] = df[c].astype(float)
+        elif "new_est_reads" in df.columns:
+            cols[re.sub(sample_pattern, "", os.path.basename(path))] = df["new_est_reads"].astype(float)
+        else:
+            raise ValueError(f"{path}: not a Bracken table (no *_num or new_est_reads columns)")
+    values = pd.DataFrame(cols).fillna(0)
+    values = values.groupby(level=0).sum()
+    rank = {"S": "species", "G": "genus", "F": "family", "O": "order", "C": "class", "P": "phylum"}.get(lvl[:1], "species")
+    tax = pd.DataFrame(index=values.index, columns=RANKS, dtype=object)
+    tax[rank] = values.index
+    if rank == "species":
+        tax["genus"] = [n.split()[0] if " " in n else None for n in values.index]
+    var = tax.copy()
+    var["taxonomy_id"] = [ids.get(i) for i in values.index]
+    return Imported(values, var, "counts",
+                    ["Bracken table carries only one rank; higher ranks are missing unless a taxonomy file is given."])
+
+
+def read_metaphlan(table: str, level: str = "species", keep_samples=None, **_) -> Imported:
+    """MetaPhlAn (2-4) merged abundance table, plain or .gz. Keeps rows that end at `level`.
+    Header line: 'clade_name' (MetaPhlAn 3/4), '#SampleID' or 'ID' (MetaPhlAn 2 merge)."""
+    with _open_text(table) as fh:
+        lines = fh.readlines()
+    hdr = re.compile(r"^#?\s*(clade_name|sampleid|id|sample_id)\t", re.IGNORECASE)
+    start = next((i for i, ln in enumerate(lines) if hdr.match(ln)), None)
+    if start is None:
+        start = next((i for i, ln in enumerate(lines) if not ln.startswith("#")), None)
+    if start is None:
+        raise ValueError(f"{table}: no MetaPhlAn header line (clade_name / #SampleID / ID) found")
+    letter = {"species": "s", "genus": "g", "family": "f", "order": "o", "class": "c", "phylum": "p"}[level]
+    body = [ln for ln in lines[start + 1:] if ln.split("\t", 1)[0].split("|")[-1].startswith(f"{letter}__")]
+    text = lines[start].lstrip("#")
+    del lines
+    first = text.split("\t", 1)[0].strip()
+    df = pd.read_csv(io.StringIO(text + "".join(body)), sep="\t", usecols=_column_filter(first, keep_samples))
+    del body
+    cc = df.columns[0]
+    last = df[cc].astype(str).str.split("|").str[-1]
+    df = df[last.str.startswith(f"{letter}__")]
+    df.index = df[cc].astype(str)
+    samples = _numeric_columns(df, exclude={"NCBI_tax_id", "clade_taxid"})
+    tax = taxonomy_table(pd.Series(df.index, index=df.index))
+    # D-013 labels: 's__Alistipes_unclassified' -> 'Alistipes (genus) unclassified' (kept, not dropped; ST-005 N2)
+    new_index = pd.Index(label_at_rank(tax, level).values, name=None)
+    values = df[samples].astype(float)
+    values.index = new_index
+    tax.index = new_index
+    return Imported(values.groupby(level=0, dropna=False).sum(), tax[~tax.index.duplicated()], "relative")
+
+
+def read_coverm(table, method: str | None = None, checkm2=None, gtdbtk=None, **_) -> Imported:
+    """CoverM `genome` output (Genome, '<sample> <Method>' columns); `table` may be a list
+    or glob of per-sample files. Annotates MAGs with CheckM2 quality and GTDB-Tk
+    taxonomy (each may be a list, e.g. bac120 + ar53 summaries). The 'unmapped' row is
+    removed from the features but kept as the per-sample mapped fraction."""
+    frames = []
+    for p in _paths(table):
+        d = _read_table(p)
+        frames.append(d.set_index(d.columns[0]))
+    df = pd.concat(frames, axis=1)
+    df.index = df.index.astype(str)
+    methods = sorted({c.split(" ", 1)[1] for c in df.columns if " " in c})
+    if method is None:
+        for m in ["Relative Abundance (%)", "TPM", "Mean", "Trimmed Mean", "Read Count"]:
+            if m in methods:
+                method = m
+                break
+    cols = [c for c in df.columns if c.endswith(" " + method)] if method else list(df.columns)
+    allv = df[cols].apply(pd.to_numeric, errors="coerce")
+    allv.columns = [c[: -len(method) - 1] if method else c for c in cols]
+    notes = [f"CoverM method used: {method}"]
+    sample_info = None
+    if "unmapped" in allv.index and method == "Relative Abundance (%)":
+        mapped = (100 - allv.loc["unmapped"].astype(float)) / 100
+        sample_info = pd.DataFrame({"mapped_fraction": mapped})
+    values = allv.drop(index=["unmapped"], errors="ignore").fillna(0).astype(float)
+    var = pd.DataFrame(index=values.index)
+    if checkm2:
+        q = _concat_annotation(checkm2, "Name")
+        var = var.join(q[[c for c in ["Completeness", "Contamination", "Genome_Size", "GC_Content"] if c in q.columns]])
+        miss = [g for g in values.index if g not in q.index]
+        if miss:
+            notes.append(f"{len(miss)} genome(s) without CheckM2 quality: {miss[:5]}")
+    if gtdbtk:
+        g = _concat_annotation(gtdbtk, "user_genome")
+        var = var.join(taxonomy_table(g["classification"]))
+        miss = [x for x in values.index if x not in g.index]
+        if miss:
+            notes.append(f"{len(miss)} genome(s) without GTDB-Tk taxonomy: {miss[:5]}")
+    kind = {"Read Count": "counts", "Relative Abundance (%)": "relative"}.get(method or "", "coverage")
+    return Imported(values, var, kind, notes, sample_info)
+
+
+def read_featurecounts(table: str, **_) -> Imported:
+    """featureCounts output: Geneid, Chr, Start, End, Strand, Length, <bam>..."""
+    df = pd.read_csv(table, sep="\t", comment="#")
+    df = df.set_index("Geneid")
+    df.index = df.index.astype(str)
+    meta = ["Chr", "Start", "End", "Strand", "Length"]
+    samples = [c for c in df.columns if c not in meta]
+    values = df[samples].astype(float)
+    values.columns = [re.sub(r"(\.sorted)?(\.bam)?$", "", os.path.basename(c)) for c in samples]
+    return Imported(values, df[[c for c in meta if c in df.columns]], "counts")
+
+
+def read_salmon(table: str, **_) -> Imported:
+    """Salmon: a glob or directory containing <sample>/quant.sf. Uses NumReads."""
+    paths = sorted(glob.glob(os.path.join(table, "*", "quant.sf"))) if os.path.isdir(table) else sorted(glob.glob(table))
+    if not paths:
+        raise FileNotFoundError(f"no quant.sf found under {table}")
+    cols, length = {}, None
+    for p in paths:
+        q = pd.read_csv(p, sep="\t", index_col=0)
+        cols[os.path.basename(os.path.dirname(p))] = q["NumReads"]
+        length = q["Length"]
+    values = pd.DataFrame(cols).fillna(0)
+    values.index = values.index.astype(str)
+    return Imported(values, pd.DataFrame({"Length": length}), "counts")
+
+
+def read_maxquant(table: str, intensity: str = "LFQ intensity", **_) -> Imported:
+    """MaxQuant proteinGroups.txt. Drops reverse hits, contaminants and
+    'only identified by site'. Zero intensities become missing (not detected)."""
+    df = pd.read_csv(table, sep="\t", low_memory=False)
+    for flag in ["Reverse", "Potential contaminant", "Only identified by site"]:
+        if flag in df.columns:
+            df = df[df[flag].astype(str) != "+"]
+    df.index = df["Protein IDs"].astype(str).str.split(";").str[0] if "Protein IDs" in df.columns else df.index.astype(str)
+    cols = [c for c in df.columns if c.startswith(intensity + " ")]
+    if not cols:
+        cols = [c for c in df.columns if c.startswith("Intensity ")]
+        intensity = "Intensity"
+    values = df[cols].astype(float).replace(0, np.nan)
+    values.columns = [c[len(intensity) + 1:] for c in cols]
+    keep = [c for c in ["Protein names", "Gene names", "Fasta headers", "Peptides"] if c in df.columns]
+    return Imported(values, df[keep].copy(), "intensity", ["MaxQuant zeros treated as not detected (NaN)."])
+
+
+def read_fragpipe(table: str, **_) -> Imported:
+    """FragPipe combined_protein.tsv, '<sample> MaxLFQ Intensity' columns."""
+    df = pd.read_csv(table, sep="\t")
+    df.index = df["Protein"].astype(str) if "Protein" in df.columns else df.iloc[:, 0].astype(str)
+    cols = [c for c in df.columns if c.endswith(" MaxLFQ Intensity")] or [c for c in df.columns if c.endswith(" Intensity")]
+    values = df[cols].astype(float).replace(0, np.nan)
+    values.columns = [re.sub(r" (MaxLFQ )?Intensity$", "", c) for c in cols]
+    keep = [c for c in ["Gene", "Description", "Organism"] if c in df.columns]
+    return Imported(values, df[keep].copy(), "intensity")
+
+
+def _humann_sample(c: str) -> str:
+    return re.sub(r"_(Abundance|Abundance-RPKs|Abundance-CPM).*$", "", c)
+
+
+def read_humann(table: str, stratified: bool = False, keep_samples=None, **_) -> Imported:
+    """HUMAnN joined genefamilies/pathabundance (optionally regrouped to KO/EC), plain or
+    .gz. Stratified rows ('|') are dropped while reading unless stratified=True; with
+    keep_samples only those sample columns are read."""
+    first = pd.read_csv(table, sep="\t", nrows=0).columns[0]
+    parts = []
+    for chunk in pd.read_csv(table, sep="\t", chunksize=20000, dtype={first: str},
+                             usecols=_column_filter(first, keep_samples, _humann_sample)):
+        fcol = chunk.columns[0]
+        chunk[fcol] = chunk[fcol].astype(str)
+        parts.append(chunk if stratified else chunk[~chunk[fcol].str.contains("|", regex=False)])
+    df = pd.concat(parts)
+    fcol = df.columns[0]
+    df = df[~df[fcol].isin(["UNMAPPED", "UNINTEGRATED", "UNGROUPED"])]
+    df = df.set_index(fcol)
+    values = df.astype(float)
+    values.columns = [_humann_sample(c) for c in values.columns]
+    var = pd.DataFrame(index=values.index)
+    var["description"] = [i.split(": ", 1)[1] if ": " in i else "" for i in values.index]
+    values.index = [i.split(": ", 1)[0] for i in values.index]
+    var.index = values.index
+    return Imported(values, var, "relative")
+
+
+_FASTA_EXT = re.compile(r"\.(fa|fna|fasta|fas)(\.gz)?$")
+
+
+def genome_name(name: object) -> str:
+    return _FASTA_EXT.sub("", str(name))
+
+
+def read_dram_genomes(table: str, **_) -> pd.DataFrame:
+    """Genome x KO copy-number table from either a DRAM annotations.tsv (long: one row per
+    gene with 'fasta'/'bin' and 'ko_id'/'kegg_id') or a wide KO x genome matrix
+    (e.g. a KOfam summary: first column KO, optional description columns, one numeric
+    column per genome)."""
+    df = _read_table(table, low_memory=False)
+    gcol = "fasta" if "fasta" in df.columns else ("bin" if "bin" in df.columns else None)
+    kcol = next((c for c in ["ko_id", "kegg_id"] if c in df.columns), None)
+    if gcol and kcol:
+        sub = df[[gcol, kcol]].dropna()
+        sub = sub.assign(**{kcol: sub[kcol].astype(str).str.split(",")}).explode(kcol)
+        sub[kcol] = sub[kcol].str.strip()
+        out = sub.groupby([gcol, kcol]).size().unstack(fill_value=0).astype(float)
+    else:
+        fcol = df.columns[0]
+        df[fcol] = df[fcol].astype(str)
+        df = df.set_index(fcol)
+        num = _numeric_columns(df, exclude=set())
+        if not num:
+            raise ValueError(f"{table}: neither DRAM annotations (fasta/bin + ko_id) nor a KO x genome matrix")
+        out = df[num].fillna(0).astype(float).T
+    out.index = [genome_name(i) for i in out.index]
+    out.columns = out.columns.astype(str)
+    return out
+
+
+READERS = {
+    "feature_table": read_feature_table,
+    "otu_table": read_feature_table,
+    "ko_table": read_feature_table,
+    "gene_table": read_feature_table,
+    "metabolite_table": read_feature_table,
+    "emu": read_emu,
+    "ont16s": read_emu,
+    "bracken": read_bracken,
+    "metaphlan": read_metaphlan,
+    "coverm": read_coverm,
+    "featurecounts": read_featurecounts,
+    "salmon": read_salmon,
+    "maxquant": read_maxquant,
+    "fragpipe": read_fragpipe,
+    "humann": read_humann,
+}
+
+
+def read_layer(fmt: str, **kwargs) -> Imported:
+    if fmt not in READERS:
+        raise ValueError(f"unknown format '{fmt}'. Known: {sorted(READERS)}")
+    return READERS[fmt](**kwargs)

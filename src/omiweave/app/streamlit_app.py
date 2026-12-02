@@ -1,0 +1,36 @@
+"""OmiWeave web app (Streamlit). Start with:  omiweave app
+The pages call the same analysis functions as the CLI and the pipeline; nothing is computed
+differently here. Layout and look: app/ui.py; pages: app/pages.py."""
+from __future__ import annotations
+
+import os
+import sys
+import warnings
+
+import streamlit as st
+
+warnings.filterwarnings("ignore")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from omiweave.app import pages, ui, wizard_page  # noqa: E402
+
+st.set_page_config(page_title="OmiWeave", layout="wide", initial_sidebar_state="expanded")
+ui.inject_css()
+
+P = {
+    "open": st.Page(pages.page_open, title="Open a project", url_path="open", default=True),
+    "new": st.Page(wizard_page.page_new, title="New project", url_path="new"),
+    "guide": st.Page(pages.page_guide, title="Guide", url_path="guide"),
+    "overview": st.Page(pages.page_overview, title="Overview", url_path="overview"),
+    "results": st.Page(pages.page_results, title="Results", url_path="results"),
+    "explore": st.Page(pages.page_explore, title="Explore a layer", url_path="explore"),
+    "networks": st.Page(pages.page_networks, title="Networks", url_path="networks"),
+    "integration": st.Page(pages.page_integration, title="Integration", url_path="integration"),
+}
+st.session_state["_pages"] = P
+pages.open_from_env()
+nav = st.navigation({"Start": [P["open"], P["new"], P["guide"]],
+                     "Project": [P["overview"], P["results"]],
+                     "Analyse": [P["explore"], P["networks"], P["integration"]]})
+pages.sidebar_settings()
+nav.run()

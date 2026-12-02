@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: "If you use OmiWeave, please cite it with the version you used (omiweave --version)."
+title: "OmiWeave: exploration and integration of microbial multi-omics data"
+type: software
+authors:
+  - family-names: Galiatsatos
+    given-names: Ioannis
+    affiliation: "University of Patras"
+version: 0.1.0.dev0
+license: MIT
+repository-code: "https://github.com/YiannisGal/omiweave"
+keywords: [microbiome, multi-omics, metagenomics, amplicon, metaproteomics, integration]
+references:
+  - type: article
+    title: "Development of MetaXplore: an interactive tool for targeted metagenomic analysis"
+    authors:
+      - family-names: Bel Mokhtar
+        given-names: N
+      - family-names: Asimakis
+        given-names: E
+      - family-names: Galiatsatos
+        given-names: I
+      - family-names: Maurady
+        given-names: A
+      - family-names: Stathopoulou
+        given-names: P
+      - family-names: Tsiamis
+        given-names: G
+    journal: "Current Issues in Molecular Biology"
+    volume: 46
+    start: 4803
+    end: 4814
+    year: 2024
+    doi: 10.3390/cimb46050289

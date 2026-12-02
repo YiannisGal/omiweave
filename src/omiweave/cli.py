@@ -1,0 +1,138 @@
+"""Command-line interface.
+
+  omiweave demo     <dir> [--which gut]         write a synthetic demo dataset
+  omiweave validate <config.yaml>               check a project configuration
+  omiweave build    <config.yaml> -o p.h5mu     import all layers into one MuData file
+  omiweave analyse  <p.h5mu> -o results/        run every applicable analysis
+  omiweave report   <p.h5mu> results/           write the HTML report
+  omiweave run      <config.yaml> -o results/   build + analyse + report
+  omiweave app                                  start the web app
+"""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import sys
+import warnings
+
+import typer
+
+app = typer.Typer(add_completion=False, help="OmiWeave: multi-omics exploration and integration.")
+warnings.filterwarnings("ignore")
+
+
+def _version(value: bool):
+    if value:
+        from . import __version__
+        typer.echo(f"omiweave {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def main(version: bool = typer.Option(False, "--version", callback=_version, is_eager=True, help="Show version and exit.")):
+    """OmiWeave: multi-omics exploration and integration."""
+
+
+def _counts(idx) -> str:
+    n = {k: sum(e["status"] == k for e in idx) for k in ["ok", "skipped", "failed"]}
+    return f"{n['ok']} analyses ok, {n['skipped']} skipped (not applicable), {n['failed']} failed"
+
+
+def _log(verbose: bool):
+    logging.basicConfig(level=logging.INFO if verbose else logging.WARNING, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+
+
+@app.command()
+def demo(outdir: str = typer.Argument("omiweave_demo"),
+         which: str = typer.Option("sediment", "--which", "-w", help="sediment (environmental gradient) or gut (case-control cohort with repeated visits)")):
+    """Write a synthetic multi-omics demo dataset and its config."""
+    from .demo import DEMOS, write_demo
+    path = write_demo(outdir, which)
+    typer.echo(f"{DEMOS[which][0]}\ndemo config: {path}\nnext: omiweave run {path} -o {os.path.join(outdir, "results")} --offline")
+
+
+@app.command()
+def validate(config: str):
+    """Check a configuration; exit code 1 on errors."""
+    from .config import load_config, validate_config
+    errors, warns = validate_config(load_config(config))
+    for w in warns:
+        typer.echo(f"WARNING  {w}")
+    for e in errors:
+        typer.echo(f"ERROR    {e}")
+    if errors:
+        raise typer.Exit(1)
+    typer.echo("configuration OK")
+
+
+@app.command()
+def build(config: str, output: str = typer.Option("project.h5mu", "-o", "--output"), verbose: bool = True):
+    """Import every layer into one MuData (.h5mu) file."""
+    _log(verbose)
+    from .config import load_config
+    from .model import build_project, save_project
+    m = build_project(load_config(config))
+    for line in m.uns["omiweave"]["build_log"]:
+        typer.echo(f"  {line}")
+    save_project(m, output)
+    typer.echo(f"project written: {output}")
+
+
+@app.command()
+def analyse(project: str, outdir: str = typer.Option("results", "-o", "--outdir"),
+            only: str = typer.Option("", help="comma-separated analysis names to run"), verbose: bool = True):
+    """Run every applicable analysis and write tables + figures."""
+    _log(verbose)
+    from .model import load_project
+    from .pipeline import run_all
+    idx = run_all(load_project(project), outdir, only=[x for x in only.split(",") if x] or None)
+    typer.echo(f"{_counts(idx)} -> {outdir}/run_summary.tsv")
+
+
+@app.command()
+def report(project: str, outdir: str = typer.Argument("results"), offline: bool = typer.Option(False, help="embed plotly.js (works without internet)")):
+    """Write the interactive HTML report for a results directory."""
+    from .model import load_project
+    from .report import build_report
+    typer.echo(f"report: {build_report(load_project(project), outdir, offline=offline)}")
+
+
+@app.command()
+def run(config: str, outdir: str = typer.Option("results", "-o", "--outdir"), offline: bool = False, verbose: bool = True):
+    """Build, analyse and report in one step."""
+    _log(verbose)
+    from .config import load_config
+    from .model import build_project, save_project
+    from .pipeline import run_all
+    from .report import build_report
+    os.makedirs(outdir, exist_ok=True)
+    m = build_project(load_config(config))
+    save_project(m, os.path.join(outdir, "project.h5mu"))
+    idx = run_all(m, outdir)
+    path = build_report(m, outdir, offline=offline)
+    typer.echo(f"{_counts(idx)}; report: {path}")
+
+
+@app.command(name="app")
+def web_app(results: str = typer.Argument(None, help="Results folder of omiweave run (or a project.h5mu) to open directly"),
+            port: int = typer.Option(8501, help="Port"),
+            host: str = typer.Option("127.0.0.1", help="Address to listen on. The default accepts only connections from "
+                                                       "this computer (use an SSH tunnel from elsewhere); 0.0.0.0 opens "
+                                                       "the app to the network without a login.")):
+    """Start the web app; optionally open a results folder straight away."""
+    from .app import ui
+    script = os.path.join(os.path.dirname(__file__), "app", "streamlit_app.py")
+    flags = ["--server.port", str(port), "--server.address", host, "--server.headless", "true",
+             "--browser.gatherUsageStats", "false", "--server.enableStaticServing", "true",
+             "--client.toolbarMode", "minimal", "--theme.base", "light", "--theme.primaryColor", ui.LAGOON,
+             "--theme.backgroundColor", ui.PAPER, "--theme.secondaryBackgroundColor", ui.PANEL, "--theme.textColor", ui.INK]
+    env = dict(os.environ)
+    if results:
+        env["OMIWEAVE_OPEN"] = os.path.abspath(os.path.expanduser(results))
+    typer.echo(f"OmiWeave app on http://{'localhost' if host in {'127.0.0.1', 'localhost'} else host}:{port}  (Ctrl-C to stop)")
+    subprocess.run([sys.executable, "-m", "streamlit", "run", script, *flags], check=False, env=env)
+
+
+if __name__ == "__main__":
+    app()

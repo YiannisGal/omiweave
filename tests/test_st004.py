@@ -1,0 +1,952 @@
+"""Regression tests for the problems found on real data in ST-001, ST-002 and ST-003
+(decisions D-012 to D-016). Each test builds a small synthetic input that reproduces the
+shape of the real file and asserts the fixed behaviour."""
+import gzip
+import os
+import time
+import warnings
+
+import numpy as np
+import pandas as pd
+import pytest
+
+warnings.filterwarnings("ignore")
+
+from omiweave.analysis import Skip  # noqa: E402
+from omiweave.config import load_config, validate_config  # noqa: E402
+from omiweave.io import readers  # noqa: E402
+from omiweave.model import build_project, layer_frame, load_project, sample_table, save_project  # noqa: E402
+from omiweave.taxonomy import label_at_rank, strip_gtdb_suffix, taxonomy_table  # noqa: E402
+
+
+def _tsv(df, path, index=True):
+    df.to_csv(path, sep="\t", index=index)
+    return str(path)
+
+
+# ----------------------------------------------------------------------- taxonomy (D-013)
+def test_placeholders_take_deepest_assigned_rank():
+    lineages = pd.Series({
+        "otu_bathy": "d__Archaea;p__Thermoproteota;c__Bathyarchaeia;o__Incertae_Sedis;f__Incertae_Sedis;g__Incertae_Sedis",
+        "otu_uncult": "d__Bacteria;p__Chloroflexi;c__Anaerolineae;o__Anaerolineales;f__Anaerolineaceae;g__uncultured",
+        "its_unite": "k__Fungi;p__Ascomycota;c__Ascomycota_cls_Incertae_sedis;o__Ascomycota_ord_Incertae_sedis;"
+                     "f__Ascomycota_fam_Incertae_sedis;g__Ascomycota_gen_Incertae_sedis",
+        "real": "d__Bacteria;p__Desulfobacterota;c__Desulfobacteria;o__Desulfobacterales;f__Desulfosarcinaceae;g__Desulfosarcina",
+        "domain_only": "d__Bacteria;p__;c__",
+    })
+    lab = label_at_rank(taxonomy_table(lineages), "genus")
+    assert lab["otu_bathy"] == "Bathyarchaeia (class) unclassified"
+    assert lab["otu_uncult"] == "Anaerolineaceae (family) unclassified"
+    assert lab["its_unite"] == "Ascomycota (phylum) unclassified"
+    assert lab["real"] == "Desulfosarcina"
+    assert lab["domain_only"] == "Unassigned"
+    assert strip_gtdb_suffix("Clostridium_J") == "Clostridium"
+    assert strip_gtdb_suffix("Bacillus_A paranthracis") == "Bacillus paranthracis"
+    assert strip_gtdb_suffix("Candidatus_Bathyarchaeia") == "Candidatus_Bathyarchaeia"
+
+
+# ----------------------------------------------------------------------------- readers
+def test_emu_empty_genus_estimated_counts_and_h5mu(tmp_path):
+    """ST-003 A1 + C3: rows with an empty genus, a fully empty row, EM fractional counts."""
+    emu = pd.DataFrame({
+        "genus": ["Desulfosarcina", None, None, None],
+        "family": ["Desulfosarcinaceae", "Anaerolineaceae", None, None],
+        "order": ["Desulfobacterales", "Anaerolineales", "Bradymonadales", None],
+        "class": [None, "Anaerolineae", "Deltaproteobacteria", None],
+        "phylum": ["Desulfobacterota", "Chloroflexi", "Proteobacteria", None],
+        "superkingdom": ["Bacteria"] * 3 + [None],
+        "barcode01": [120.4, 30.2, 0.0003, 50.0],
+        "barcode02": [80.0, 1e-39, 1.9, 10.0],
+    })
+    p = _tsv(emu, tmp_path / "emu-combined-genus-counts.tsv", index=False)
+    imp = readers.read_emu(p)
+    assert imp.kind == "estimated_counts"
+    assert set(imp.values.index) == {"Desulfosarcina", "Anaerolineaceae (family) unclassified",
+                                     "Bradymonadales (order) unclassified", "Unassigned"}
+    assert imp.values.loc["Anaerolineaceae (family) unclassified", "barcode02"] == 0       # 1e-39 < 1 read
+    assert imp.values.loc["Bradymonadales (order) unclassified", "barcode02"] == 1.9
+    assert imp.var.index.name is None
+    # the whole project must write and read back (the build blocker in ST-003)
+    _tsv(pd.DataFrame({"sample_id": ["barcode01", "barcode02"], "x": [1.0, 2.0]}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n  ont:\n    format: emu\n    table: emu-combined-genus-counts.tsv\n"
+                                     "    omic: DNA\n    assay: amplicon\n    platform: ONT\n    read_type: long\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    save_project(m, str(tmp_path / "p.h5mu"))
+    assert load_project(str(tmp_path / "p.h5mu")).mod["ont"].n_vars == 4
+
+
+def test_coverm_per_sample_files_lists_and_mapped_fraction(tmp_path):
+    """ST-001 A2/A3, ST-003 C4: one CoverM file per sample, GTDB-Tk bac120 + ar53, a MAG missing in CheckM2."""
+    for name, rel, unm in [("sed_reads.fastq.gz", [2.0, 1.0, 1.1], 95.9), ("liq_reads.fastq.gz", [20.0, 18.0, 10.1], 51.9)]:
+        _tsv(pd.DataFrame({"Genome": ["unmapped", "bin_1", "bin_2", "bin_3"],
+                           f"{name} Relative Abundance (%)": [unm] + rel,
+                           f"{name} Mean": [np.nan, 1.0, 2.0, 3.0]}), tmp_path / f"{name[:3]}_vs_all.tsv", index=False)
+    _tsv(pd.DataFrame({"user_genome": ["bin_1", "bin_2"], "classification": [
+        "d__Bacteria;p__Bacillota;c__Clostridia;o__Clostridiales;f__Clostridiaceae;g__Clostridium_J;s__",
+        "d__Bacteria;p__Desulfobacterota;c__Desulfobacteria;o__Desulfobacterales;f__Desulfosarcinaceae;g__Desulfosarcina;s__"]}),
+        tmp_path / "gtdbtk.bac120.summary.tsv", index=False)
+    _tsv(pd.DataFrame({"user_genome": ["bin_3"], "classification": [
+        "d__Archaea;p__Thermoproteota;c__Bathyarchaeia;o__B26-1;f__;g__;s__"]}), tmp_path / "gtdbtk.ar53.summary.tsv", index=False)
+    _tsv(pd.DataFrame({"Name": ["bin_1", "bin_3"], "Completeness": [95.0, 80.0], "Contamination": [1.0, 2.0]}),
+         tmp_path / "quality_report.tsv", index=False)
+    imp = readers.read_coverm([str(tmp_path / "sed_vs_all.tsv"), str(tmp_path / "liq_vs_all.tsv")],
+                              checkm2=str(tmp_path / "quality_report.tsv"),
+                              gtdbtk=[str(tmp_path / "gtdbtk.bac120.summary.tsv"), str(tmp_path / "gtdbtk.ar53.summary.tsv")])
+    assert list(imp.values.columns) == ["sed_reads.fastq.gz", "liq_reads.fastq.gz"]
+    assert "unmapped" not in imp.values.index
+    assert imp.sample_info["mapped_fraction"].round(3).tolist() == [0.041, 0.481]
+    assert imp.var.loc["bin_3", "class"] == "Bathyarchaeia" and imp.var.loc["bin_1", "genus"] == "Clostridium_J"
+    assert any("without CheckM2" in n for n in imp.notes)
+
+
+def test_metaphlan2_gz_with_sampleid_header(tmp_path):
+    """ST-002 A1/A2: IBDMDB merged MetaPhlAn2 table, gzipped, '#SampleID' header, fractions."""
+    p = tmp_path / "taxonomic_profiles.tsv.gz"
+    with gzip.open(p, "wt") as fh:
+        fh.write("#SampleID\tS1\tS2\n"
+                 "k__Bacteria\t1.0\t1.0\n"
+                 "k__Bacteria|p__Firmicutes|c__Clostridia|o__Clostridiales|f__Ruminococcaceae|g__Faecalibacterium|s__Faecalibacterium_prausnitzii\t0.6\t0.1\n"
+                 "k__Bacteria|p__Proteobacteria|c__Gammaproteobacteria|o__Enterobacterales|f__Enterobacteriaceae|g__Escherichia|s__Escherichia_coli\t0.4\t0.9\n")
+    imp = readers.read_metaphlan(str(p))
+    assert set(imp.values.index) == {"Faecalibacterium_prausnitzii", "Escherichia_coli"}
+    assert imp.values.loc["Escherichia_coli", "S2"] == 0.9
+
+
+def test_bracken_per_sample_files(tmp_path):
+    """ST-001: workspace_2 has one Bracken file per sample (new_est_reads)."""
+    for s, n in [("SED", [100, 50]), ("LIQ", [10, 500])]:
+        _tsv(pd.DataFrame({"name": ["Desulfosarcina", "Clostridium"], "taxonomy_id": [1, 2], "taxonomy_lvl": ["G", "G"],
+                           "kraken_assigned_reads": n, "added_reads": [0, 0], "new_est_reads": n,
+                           "fraction_total_reads": [0.5, 0.5]}), tmp_path / f"{s}_bracken_G.tsv", index=False)
+    imp = readers.read_bracken(str(tmp_path / "*_bracken_G.tsv"))
+    assert sorted(imp.values.columns) == ["LIQ", "SED"]
+    assert imp.values.loc["Clostridium", "LIQ"] == 500
+    assert imp.var.loc["Clostridium", "genus"] == "Clostridium"
+
+
+def test_genome_functions_from_ko_matrix_and_crosswalk(tmp_path):
+    """ST-001/ST-003 A4: KOfam KO x MAG matrix instead of DRAM; working names -> curated IDs."""
+    _tsv(pd.DataFrame({"KO": ["K00001", "K00002", "K00003"], "definition": ["a", "b", "c"],
+                       "bin_1": [1, 0, 2], "bin_2": [0, 1, 1]}), tmp_path / "ko_matrix_counts.tsv", index=False)
+    ko = readers.read_dram_genomes(str(tmp_path / "ko_matrix_counts.tsv"))
+    assert list(ko.index) == ["bin_1", "bin_2"] and ko.loc["bin_1", "K00003"] == 2
+    _tsv(pd.DataFrame({"Genome": ["bin_1", "bin_2"], "S1 Relative Abundance (%)": [60.0, 40.0],
+                       "S2 Relative Abundance (%)": [10.0, 90.0]}), tmp_path / "coverm.tsv", index=False)
+    _tsv(pd.DataFrame({"working": ["bin_1", "bin_2"], "curated": ["ETO_MAG_001", "ETO_MAG_002"]}), tmp_path / "xw.tsv", index=False)
+    _tsv(pd.DataFrame({"sample_id": ["S1", "S2"]}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n  mags:\n    format: coverm\n    table: coverm.tsv\n"
+                                     "    assay: mag\n    feature_type: genome\n    genome_functions: ko_matrix_counts.tsv\n"
+                                     "    feature_map: xw.tsv\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    assert list(m.mod["mags"].var_names) == ["ETO_MAG_001", "ETO_MAG_002"]
+    ko_layer = layer_frame(m, "mags_ko")
+    assert ko_layer.loc["S1", "K00001"] == pytest.approx(0.6) and ko_layer.loc["S2", "K00003"] == pytest.approx(1.0)
+
+
+def test_feature_table_split_drop_and_spectral_kind(tmp_path):
+    """ST-002 A3: IBDMDB metaproteome 'ID: description' rows and an UNGROUPED row."""
+    _tsv(pd.DataFrame({"Gene": ["UNGROUPED", "1.1.1.1: Alcohol dehydrogenase", "2.7.7.7: DNA polymerase"],
+                       "S1": [1769, 4, 0], "S2": [1128, 0, 7], "S3": [900, 3, 3]}), tmp_path / "mpx.tsv", index=False)
+    _tsv(pd.DataFrame({"sample_id": ["S1", "S2", "S3"]}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n  mpx:\n    format: feature_table\n    table: mpx.tsv\n"
+                                     "    omic: protein\n    assay: metaproteome\n    feature_type: function\n    platform: MS\n"
+                                     "    kind: spectral_counts\n    split_feature_id: ': '\n    drop_features: [UNGROUPED]\n")
+    cfg = load_config(str(tmp_path / "p.yaml"))
+    assert validate_config(cfg)[0] == []
+    m = build_project(cfg)
+    assert list(m.mod["mpx"].var_names) == ["1.1.1.1", "2.7.7.7"]
+    assert m.mod["mpx"].uns["omiweave"]["kind"] == "spectral_counts"
+    from omiweave.analysis import diversity
+    r = diversity.alpha(m, "mpx")
+    assert "chao1" not in r.tables["alpha_diversity"].columns
+
+
+def test_samples_where_and_join(tmp_path):
+    """ST-002 A4 (one metadata row per data type) and ST-003 A5 (geochemistry per slice)."""
+    _tsv(pd.DataFrame({"External ID": ["A", "A", "B", "B"], "data_type": ["metagenomics", "proteomics"] * 2,
+                       "slice": ["0-5", "0-5", "5-10", "5-10"]}), tmp_path / "meta.tsv", index=False)
+    _tsv(pd.DataFrame({"slice": ["0\u20135", "5\u201310"], "sulfate_mM": [20.0, 12.0]}), tmp_path / "geo.tsv", index=False)  # en-dash
+    _tsv(pd.DataFrame({"f": ["x", "y"], "A": [1, 2], "B": [3, 4]}), tmp_path / "t.tsv", index=False)
+    (tmp_path / "p.yaml").write_text(
+        "samples:\n  table: meta.tsv\n  id: External ID\n  where: {data_type: metagenomics}\n"
+        "  join:\n    - {table: geo.tsv, on: slice}\nlayers:\n  t:\n    format: feature_table\n    table: t.tsv\n")
+    cfg = load_config(str(tmp_path / "p.yaml"))
+    assert validate_config(cfg)[0] == []
+    st = sample_table(build_project(cfg))
+    assert st.loc["B", "sulfate_mM"] == 12.0 and len(st) == 2
+
+
+# ------------------------------------------------- a sediment-core-shaped project (ST-003)
+SLICES = ["0-5", "5-10", "10-15", "15-20", "20-25", "25-30"]
+
+
+@pytest.fixture(scope="module")
+def core_project(tmp_path_factory):
+    """6 slices x 5 replicate amplicon samples with geochemistry per slice; a MAG layer on
+    two other samples (pooled sediment + enrichment culture); an all-zero sample in one
+    layer; 16S and ITS layers; an isolate with a GTDB-suffixed genus."""
+    d = tmp_path_factory.mktemp("core")
+    rng = np.random.default_rng(3)
+    samples = [f"YG{i + 1:02d}" for i in range(30)]
+    sl = np.repeat(SLICES, 5)
+    depth = np.repeat([2.5, 7.5, 12.5, 17.5, 22.5, 27.5], 5)
+    st = pd.DataFrame({"sample_id": samples + ["SED", "LIQ"],
+                       "slice": list(sl) + [np.nan, np.nan],
+                       "depth_mid_cm": list(depth) + [np.nan, np.nan],
+                       "sample_type": ["core_slice"] * 30 + ["pooled_sediment", "enrichment_culture"]})
+    _tsv(st, d / "samples.tsv", index=False)
+    _tsv(pd.DataFrame({"slice": SLICES, "sulfate_mM": [25, 20, 14, 9, 5, 2], "methane_uM": [1, 2, 10, 60, 200, 500]}),
+         d / "geo.tsv", index=False)
+    genera = [f"Genus{i}" for i in range(40)]
+    lineage = {g: f"d__Bacteria;p__P{i % 4};c__C{i % 6};o__O{i % 8};f__F{i % 12};g__{g}" for i, g in enumerate(genera)}
+    lineage["Genus0"] = "d__Archaea;p__Thermoproteota;c__Bathyarchaeia;o__Incertae_Sedis;f__Incertae_Sedis;g__Incertae_Sedis"
+    lineage["Genus1"] = "d__Bacteria;p__Bacillota;c__Clostridia;o__Clostridiales;f__Clostridiaceae;g__Clostridium"
+    slope = rng.normal(0, 0.12, len(genera))
+    counts = np.array([[rng.poisson(np.exp(3 + slope[j] * dz + rng.normal(0, 0.3))) for j in range(len(genera))]
+                       for dz in depth])
+    otu = pd.DataFrame(counts.T, index=[f"Otu{j}" for j in range(len(genera))], columns=[f"{s}BA" for s in samples])
+    otu.iloc[:, 7] = 0                                    # YG08: all-zero sample (not measured, ST-002 B1)
+    otu.index.name = "#OTU ID"
+    _tsv(otu, d / "otutab.tsv")
+    _tsv(pd.DataFrame({"otu": otu.index, "taxonomy": [lineage[g] for g in genera]}), d / "taxonomy.tsv", index=False)
+    _tsv(pd.DataFrame({"from": [f"{s}BA" for s in samples], "to": samples}), d / "map_bac.tsv", index=False)
+    its = pd.DataFrame(rng.poisson(20, (10, 30)), index=[f"ITS{j}" for j in range(10)], columns=samples)
+    its.index.name = "#OTU ID"
+    _tsv(its, d / "its.tsv")
+    _tsv(pd.DataFrame({"otu": its.index, "taxonomy": [f"k__Fungi;p__Ascomycota;g__F{j}" for j in range(10)]}),
+         d / "its_tax.tsv", index=False)
+    _tsv(pd.DataFrame({"Genome": ["unmapped", "m1", "m2", "m3"], "SED Relative Abundance (%)": [95.0, 3.0, 1.5, 0.5],
+                       "LIQ Relative Abundance (%)": [50.0, 30.0, 15.0, 5.0]}), d / "coverm.tsv", index=False)
+    _tsv(pd.DataFrame({"user_genome": ["m1", "m2", "m3"], "classification": [
+        "d__Bacteria;p__Bacillota;c__Clostridia;o__Clostridiales;f__Clostridiaceae;g__Clostridium_J;s__",
+        "d__Bacteria;p__P1;c__C1;o__O1;f__F1;g__Genus1x;s__",
+        "d__Archaea;p__Thermoproteota;c__Bathyarchaeia;o__B26-1;f__;g__;s__"]}), d / "gtdbtk.tsv", index=False)
+    _tsv(pd.DataFrame({"isolate_id": ["YGCA01"], "taxonomy": [
+        "d__Bacteria;p__Bacillota;c__Clostridia;o__Clostridiales;f__Clostridiaceae;g__Clostridium_J;s__"]}),
+        d / "isolates.tsv", index=False)
+    (d / "omiweave.yaml").write_text(f"""
+project: core_test
+samples:
+  table: samples.tsv
+  join:
+    - {{table: geo.tsv, on: slice}}
+groups: [slice]
+environment: [depth_mid_cm, sulfate_mM, methane_uM]
+isolates: isolates.tsv
+analysis:
+  permutations: 199
+  rank: genus
+  reference: [{{name: surface, slice: "0-5"}}]
+layers:
+  amp16s:
+    format: otu_table
+    table: otutab.tsv
+    taxonomy: taxonomy.tsv
+    sample_map: map_bac.tsv
+    assay: amplicon
+    platform: Illumina
+    read_type: short
+    marker: 16S
+    target: Prokaryotes
+  amp_its:
+    format: otu_table
+    table: its.tsv
+    taxonomy: its_tax.tsv
+    assay: amplicon
+    platform: Illumina
+    read_type: short
+    marker: ITS
+    target: Fungi
+  mags:
+    format: coverm
+    table: coverm.tsv
+    gtdbtk: gtdbtk.tsv
+    assay: mag
+    feature_type: genome
+""")
+    cfg = str(d / "omiweave.yaml")
+    m = build_project(load_config(cfg))
+    p = str(d / "project.h5mu")
+    save_project(m, p)
+    return load_project(p), d          # analyses run on the re-read project, as the CLI does (ST-003 B1)
+
+
+def test_core_build(core_project):
+    m, _ = core_project
+    assert m.mod["amp16s"].n_obs == 29                         # YG08 all-zero -> not measured
+    assert m.mod["mags"].n_obs == 2
+    assert m.mod["mags"].obs["mapped_fraction"].round(2).tolist() == [0.05, 0.5]
+    assert "Bathyarchaeia (class) unclassified" in set(label_at_rank(m.mod["amp16s"].var, "genus"))
+    assert sample_table(m)["sulfate_mM"].dtype == "float64"
+
+
+def test_core_run_no_failures_and_skips(core_project, tmp_path):
+    from omiweave.pipeline import run_all
+    from omiweave.report import build_report
+    m, _ = core_project
+    idx = run_all(m, str(tmp_path / "res"))
+    status = {(e["analysis"], e["tag"]): e["status"] for e in idx}
+    reasons = {(e["analysis"], e["tag"]): e.get("error", "") for e in idx}
+    assert [k for k, v in status.items() if v == "failed"] == []
+    assert status[("beta", "mags")] == "skipped"                          # 2 samples (ST-003 B2)
+    assert status[("differential", "mags_kruskal")] == "skipped"
+    assert status[("environment", "amp16s")] == "ok"                       # NaN env rows + h5mu (ST-003 B1)
+    assert status[("environment", "mags")] == "skipped"
+    assert status[("method_comparison", "amp16s_amp_its")] == "skipped"    # 16S vs ITS (D-016)
+    assert "markers" in reasons[("method_comparison", "amp16s_amp_its")]
+    assert "0 samples" in reasons[("environment", "mags")]
+    assert status[("method_comparison", "amp16s_mags")] == "skipped"       # no shared samples
+    assert status[("activity", "")] == "skipped"
+    mofa = next(e for e in idx if e["analysis"] == "mofa")
+    if mofa["status"] == "ok":                                             # mags shares no sample: excluded (C9)
+        assert any(c.startswith("Layers not included: mags") for c in mofa["caveats"])
+    html = open(build_report(m, str(tmp_path / "res")), encoding="utf-8").read()
+    assert "Analyses not applicable to this project" in html
+
+
+def test_environment_detects_replicate_unit(core_project):
+    """D-015: 29 samples but 6 measurements (one per slice) -> tests on 6 unit means; the
+    simulated depth gradient is still recovered."""
+    from omiweave.analysis import environment
+    m, _ = core_project
+    r = environment.environment(m, "amp16s", ["depth_mid_cm", "sulfate_mM"], permutations=199, group="slice")
+    assert r.params["n"] == 6 and "'slice' detected" in r.params["unit"]
+    assert any("29 samples are replicates of 6 environmental observations" in c for c in r.caveats)
+    assert r.tables["mantel"].set_index("variable").loc["depth_mid_cm", "mantel_r"] > 0.5
+    r2 = environment.environment(m, "amp16s", ["depth_mid_cm", "sulfate_mM"], permutations=199, unit="samples")
+    assert r2.params["n"] == 29
+
+
+def _units_case(site_env, n_rep=3, extra=None):
+    """Sites with replicate samples; site_env = {site: (pH, temp)}."""
+    rows = []
+    for site, (ph, t) in site_env.items():
+        for k in range(n_rep):
+            rows.append({"sample_id": f"{site}_{k}", "site": site, "pH": ph, "temp": t, **(extra or {})})
+    meta = pd.DataFrame(rows).set_index("sample_id")
+    return meta, meta[["pH", "temp"]].astype(float)
+
+
+def test_replicate_units_generic_designs():
+    from omiweave.preprocess import replicate_units
+    # replicate cores per site, two sites with identical values: must stay separate units
+    meta, E = _units_case({"A": (7.0, 10), "B": (7.0, 10), "C": (6.5, 12), "D": (8.1, 9), "E": (7.4, 15)})
+    u, how = replicate_units(meta, E)
+    assert u is not None and u.nunique() == 5 and "'site'" in how
+    # values repeat by chance, no column describes replicates: not merged
+    meta2 = pd.DataFrame({"pH": [7.0, 7.0, 6.5, 8.0, 7.2, 6.9], "temp": [10, 10, 12, 9, 11, 13]},
+                         index=[f"s{i}" for i in range(6)]).astype(float)
+    u, how = replicate_units(meta2, meta2)
+    assert u is None and "treated as independent" in how
+    # every sample measured individually
+    meta3 = meta2.assign(pH=[7.0, 7.1, 6.5, 8.0, 7.2, 6.9])
+    assert replicate_units(meta3, meta3)[0] is None
+    # explicit unit; temperature varies within a plot -> averaged
+    meta4 = pd.DataFrame({"plot": list("aabbccddee"), "pH": [7, 7, 6, 6, 5, 5, 8, 8, 6.5, 6.5],
+                          "temp": [10, 11, 12, 12, 9, 9, 15, 14, 8, 8]}, index=[f"s{i}" for i in range(10)])
+    u, how = replicate_units(meta4, meta4[["pH", "temp"]].astype(float), unit="plot")
+    assert u.nunique() == 5 and "temp vary within a unit and are averaged" in how
+    assert replicate_units(meta4, meta4[["pH", "temp"]].astype(float), unit="samples")[0] is None
+
+
+def test_groups_in_natural_order(core_project):
+    from omiweave.analysis import composition
+    m, _ = core_project
+    r = composition.composition(m, "amp16s", "genus", group="slice")
+    assert list(r.tables["group_mean"].columns) == SLICES
+    assert "resolved_fraction" in r.tables
+
+
+def test_taxon_evidence_matches_gtdb_suffix(core_project):
+    """ST-003 C8: isolate g__Clostridium_J must match amplicon 'Clostridium'."""
+    from omiweave.analysis import integration
+    m, _ = core_project
+    ev = integration.taxon_evidence(m, "genus").tables["taxon_evidence"]
+    assert ev.loc["Clostridium", "isolates"] == 1
+    assert ev.loc["Clostridium", "amp16s:prevalence"] > 0 and ev.loc["Clostridium", "mags:prevalence"] > 0
+
+
+def test_mag_caveat_mapped_fraction(core_project):
+    from omiweave.analysis import composition
+    m, _ = core_project
+    r = composition.composition(m, "mags", "genus")
+    assert any("5.0%" in c and "of the reads" in c for c in r.caveats)
+
+
+def test_permanova_independent_of_sample_order(core_project):
+    """ST-003 D5: same data, same seed, different sample order -> same p-values."""
+    from omiweave.analysis import diversity
+    m, _ = core_project
+    a = diversity.beta(m, "amp16s", ["braycurtis"], "slice", permutations=199).tables["permanova"]
+    m2 = m[m.obs_names[::-1]].copy()
+    b = diversity.beta(m2, "amp16s", ["braycurtis"], "slice", permutations=199).tables["permanova"]
+    assert np.allclose(a["p_permanova"].to_numpy(), b.set_index("comparison").loc[a["comparison"], "p_permanova"].to_numpy())
+
+
+def test_differential_fast_with_many_groups(tmp_path):
+    """ST-003 D3: 1250 features x 70 samples x 14 groups took 7 min; must take seconds."""
+    rng = np.random.default_rng(0)
+    n, f = 70, 1250
+    X = rng.poisson(rng.gamma(0.5, 20, f), (n, f)).astype(float)
+    ids = [f"S{i}" for i in range(n)]
+    t = pd.DataFrame(X.T, index=[f"F{j}" for j in range(f)], columns=ids)
+    t.index.name = "#OTU ID"
+    _tsv(t, tmp_path / "t.tsv")
+    _tsv(pd.DataFrame({"sample_id": ids, "g": np.repeat([f"G{k}" for k in range(14)], 5)}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\ngroups: [g]\nlayers:\n  t:\n    format: feature_table\n    table: t.tsv\n"
+                                     "    feature_type: function\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    from omiweave.analysis import composition
+    t0 = time.time()
+    r = composition.differential(m, "t", "g", rank=None, method="clr", min_prevalence=0.0)
+    assert time.time() - t0 < 30
+    assert "kruskal" in r.tables and any("14 groups" in c for c in r.caveats)
+
+
+def test_skip_is_raised_not_empty_ok(core_project):
+    from omiweave.analysis import composition, diversity
+    m, _ = core_project
+    with pytest.raises(Skip):
+        diversity.beta(m, "mags")
+    with pytest.raises(Skip):
+        composition.lefse(m, "mags", "slice")
+
+
+def test_marker_target_compatibility():
+    from omiweave.analysis.integration import comparable
+    assert comparable({"marker": "16S", "target": "Prokaryotes"}, {"marker": "ITS", "target": "Fungi"})
+    assert comparable({"marker": "16S", "target": "Bacteria"}, {"marker": "16S", "target": "Archaea"})
+    assert comparable({"marker": "16S", "target": "Prokaryotes"}, {"marker": "shotgun", "target": ""}) is None
+    assert comparable({"marker": "16S", "target": "Prokaryotes"}, {"marker": "16S", "target": "Archaea"}) is None
+    assert comparable({}, {}) is None
+
+
+# ------------------------------------------------------------- ST-005 gaps (ST-006 fixes)
+def test_permanova_deterministic_ties_and_threads():
+    """ST-005 N1: 5 vs 5 groups produce exact ties; the p-value must not depend on threads
+    and must equal scikit-bio's single-threaded value."""
+    from threadpoolctl import threadpool_limits
+    from scipy.spatial.distance import pdist, squareform
+    from skbio import DistanceMatrix
+    from skbio.stats.distance import permanova
+    from omiweave.analysis.diversity import permanova_test
+    rng = np.random.default_rng(1)
+    X = rng.random((10, 4))
+    X[5:] += 2
+    dm = DistanceMatrix(squareform(pdist(X)), [f"s{i}" for i in range(10)])
+    g = np.array([0] * 5 + [1] * 5)
+    ps = set()
+    for nt in [1, 4, 16]:
+        with threadpool_limits(limits=nt):
+            ps |= {permanova_test(dm, g, 999, 42)["p"] for _ in range(3)}
+    assert len(ps) == 1
+    with threadpool_limits(limits=1):
+        ref = permanova(dm, g, permutations=999, seed=42)
+    r = permanova_test(dm, g, 999, 42)
+    assert r["p"] == ref["p-value"] and np.isclose(r["F"], ref["test statistic"])
+    assert r["distinct_splits"] == 126
+
+
+def test_small_group_caveat(core_project):
+    from omiweave.analysis import diversity
+    m, _ = core_project
+    r = diversity.beta(m, "amp16s", ["braycurtis"], "slice", permutations=199)
+    assert "distinct_splits" in r.tables["permanova"].columns
+    assert any("distinct ways to split" in c for c in r.caveats)
+
+
+def test_metaphlan_unclassified_species_kept(tmp_path):
+    """ST-005 N2: MetaPhlAn2 's__<Genus>_unclassified' must not be dropped; column sums unchanged."""
+    p = tmp_path / "mpa.tsv"
+    p.write_text("#SampleID\tS1\tS2\n"
+                 "k__Bacteria|p__Bacteroidetes|c__Bacteroidia|o__Bacteroidales|f__Rikenellaceae|g__Alistipes|s__Alistipes_putredinis\t0.6\t0.9\n"
+                 "k__Bacteria|p__Bacteroidetes|c__Bacteroidia|o__Bacteroidales|f__Rikenellaceae|g__Alistipes|s__Alistipes_unclassified\t0.4\t0.1\n")
+    imp = readers.read_metaphlan(str(p))
+    assert set(imp.values.index) == {"Alistipes_putredinis", "Alistipes (genus) unclassified"}
+    assert np.allclose(imp.values.sum().to_numpy(), [1.0, 1.0])
+
+
+def test_slash_in_column_names_and_exclude_taxa(tmp_path):
+    """ST-005 N3 ('/' in geochemistry headers broke h5mu) and N9 (exclude Chloroplast)."""
+    _tsv(pd.DataFrame({"sample_id": [f"S{i}" for i in range(6)], "slice": ["0-5", "0-5", "5-10", "5-10", "10-15", "10-15"]}),
+         tmp_path / "s.tsv", index=False)
+    _tsv(pd.DataFrame({"slice": ["0-5", "5-10", "10-15"], "TOC (% w/w dw)": [2.0, 1.5, 1.0]}), tmp_path / "geo.tsv", index=False)
+    t = pd.DataFrame({f"S{i}": [10 + i, 5, 3] for i in range(6)}, index=["Otu1", "Otu2", "Otu3"])
+    t.index.name = "#OTU ID"
+    _tsv(t, tmp_path / "t.tsv")
+    _tsv(pd.DataFrame({"otu": ["Otu1", "Otu2", "Otu3"], "taxonomy": [
+        "d__Bacteria;p__Cyanobacteria;c__Cyanobacteriia;o__Chloroplast;f__;g__",
+        "d__Bacteria;p__Desulfobacterota;c__Desulfobacteria;o__Desulfobacterales;f__Desulfosarcinaceae;g__Desulfosarcina",
+        "d__Archaea;p__Thermoproteota;c__Bathyarchaeia;o__;f__;g__"]}), tmp_path / "tax.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples:\n  table: s.tsv\n  join: [{table: geo.tsv, by: slice}]\n"
+                                     "environment: ['TOC (% w/w dw)']\nlayers:\n  bac:\n    format: otu_table\n    table: t.tsv\n"
+                                     "    taxonomy: tax.tsv\n    exclude_taxa: [Chloroplast, Mitochondria]\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    assert "Otu1" not in m.mod["bac"].var_names
+    log = " ".join(m.uns["omiweave"]["build_log"])
+    assert "excluded 1 features assigned to Chloroplast" in log and "replaced by" in log
+    save_project(m, str(tmp_path / "p.h5mu"))
+    m2 = load_project(str(tmp_path / "p.h5mu"))
+    from omiweave.model import settings
+    env = settings(m2)["environment"][0]
+    assert sample_table(m2)[env].tolist() == [2.0, 2.0, 1.5, 1.5, 1.0, 1.0]
+
+
+def test_mapped_fraction_note_uses_sample_ids(tmp_path):
+    """ST-005 N4."""
+    _tsv(pd.DataFrame({"Genome": ["unmapped", "bin_1"], "reads_sed.fq.gz Relative Abundance (%)": [95.9, 4.1]}),
+         tmp_path / "c.tsv", index=False)
+    _tsv(pd.DataFrame({"f": ["reads_sed.fq.gz"], "t": ["SED"]}), tmp_path / "map.tsv", index=False)
+    _tsv(pd.DataFrame({"sample_id": ["SED"]}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n  mags:\n    format: coverm\n    table: c.tsv\n"
+                                     "    sample_map: map.tsv\n    assay: mag\n    feature_type: genome\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    notes = " ".join(m.mod["mags"].uns["omiweave"]["notes"])
+    assert "SED 4.1%" in notes and "reads_sed" not in notes
+
+
+def test_dbrda_summary_overfit(core_project):
+    """ST-005 N5: 3 variables on 6 units -> summary points to single-variable models."""
+    from omiweave.analysis import environment
+    m, _ = core_project
+    r = environment.environment(m, "amp16s", ["depth_mid_cm", "sulfate_mM", "methane_uM"], permutations=99, group="slice")
+    assert any("over-fit" in s for s in r.summary)
+
+
+def test_method_comparison_needs_shared_taxa(core_project):
+    """ST-005 N6."""
+    from omiweave.analysis import integration
+    m, _ = core_project
+    with pytest.raises(Skip, match="detected in both layers"):
+        integration.method_comparison(m, "amp16s", "amp16s", min_shared_taxa=10_000)
+
+
+# ------------------------------------------------------------------ reference distance
+def test_reference_distance_recovers_gradient(core_project):
+    """Distance to the surface slice grows with depth (simulated gradient); flagged samples are deep."""
+    from omiweave.analysis import diversity
+    m, _ = core_project
+    r = diversity.reference_distance(m, "amp16s", {"name": "surface", "slice": "0-5"}, group="slice",
+                                     env=["depth_mid_cm"])
+    t = r.tables["reference_distance"]
+    assert t["is_reference"].sum() == 5
+    cor = r.tables["score_env_correlation"].set_index("variable")
+    assert cor.loc["depth_mid_cm", "spearman_rho"] > 0.8 and cor.loc["depth_mid_cm", "n"] == 6   # per-slice means
+    by = r.tables["by_group"]
+    assert by.loc["25-30", "mean_score"] > by.loc["5-10", "mean_score"]
+    assert by.loc["25-30", "fraction_outside"] == 1.0
+
+
+def test_reference_distance_subject_and_skip(core_project):
+    from omiweave.analysis import diversity
+    m, _ = core_project
+    with pytest.raises(Skip):
+        diversity.reference_distance(m, "amp16s", {"slice": "does-not-exist"})
+    # subject = slice: a reference sample is never compared with its own slice -> every reference sample has no partner
+    r = diversity.reference_distance(m, "amp16s", {"slice": ["0-5", "5-10"], "subject": "slice"})
+    t = r.tables["reference_distance"]
+    assert t.loc[t["is_reference"], "score"].notna().all()
+
+
+def test_reference_distance_in_pipeline(core_project, tmp_path):
+    from omiweave.pipeline import plan
+    m, _ = core_project
+    steps = [s for s in plan(m) if s[1] == "reference_distance"]
+    assert {s[2]["layer"] for s in steps} == {"amp16s", "amp_its", "mags"}
+
+
+# ----------------------------------------------------------------------------- networks
+@pytest.fixture(scope="module")
+def gradient_project(tmp_path_factory):
+    """60 samples along depth: 8 taxa co-vary through a latent factor independent of depth (28 true
+    edges), 30 taxa only follow depth, 2 are noise."""
+    d = tmp_path_factory.mktemp("net")
+    rng = np.random.default_rng(7)
+    n = 60
+    depth = np.linspace(0, 60, n)
+    latent = rng.normal(0, 1, n)
+    logab = np.zeros((n, 40))
+    for j in range(8):
+        logab[:, j] = 4 + latent + rng.normal(0, 0.35, n)
+    for j in range(8, 38):
+        logab[:, j] = 4 + (0.04 if j % 2 else -0.04) * depth + rng.normal(0, 0.35, n)
+    for j in range(38, 40):
+        logab[:, j] = 4 + rng.normal(0, 0.5, n)
+    ids = [f"S{i}" for i in range(n)]
+    t = pd.DataFrame(rng.poisson(np.exp(logab)).T, index=[f"T{j}" for j in range(40)], columns=ids)
+    t.index.name = "#OTU ID"
+    _tsv(t, d / "t.tsv")
+    _tsv(pd.DataFrame({"sample_id": ids, "depth": depth}), d / "s.tsv", index=False)
+    (d / "p.yaml").write_text("samples: s.tsv\nenvironment: [depth]\nanalysis: {network_method: [spearman, glasso], "
+                              "network_condition_on: [depth]}\nlayers:\n  t:\n    format: feature_table\n    table: t.tsv\n"
+                              "    feature_type: function\n")
+    return build_project(load_config(str(d / "p.yaml")))
+
+
+MODULE = {f"t|T{j}" for j in range(8)}
+
+
+def _split(e):
+    within = e[e.source.isin(MODULE) & e.target.isin(MODULE)]
+    return len(within), len(e) - len(within)
+
+
+def test_network_conditioning_removes_gradient_edges(gradient_project):
+    from omiweave.analysis.network import network
+    m = gradient_project
+    plain = network(m, ["t"], method="spearman", rank=None, min_abs_r=0.5)
+    cond = network(m, ["t"], method="spearman", condition_on=["depth"], rank=None, min_abs_r=0.5, env=["depth"])
+    tp0, fp0 = _split(plain.tables["edges"])
+    tp1, fp1 = _split(cond.tables["edges"])
+    assert tp0 == 28 and tp1 == 28                 # the true module is found either way
+    assert fp0 > 300 and fp1 < 0.15 * fp0          # shared-depth edges removed by conditioning
+    assert any("not conditioned" in c.lower() for c in plain.caveats)
+    assert any("effect of depth was removed" in c for c in cond.caveats)
+    nodes = cond.tables["nodes"]
+    assert {"Zi", "Pi", "role", "module", "betweenness_attraction", "degree_repulsion"} <= set(nodes.columns)
+    props = cond.tables["network_properties"]
+    assert {"modularity", "clustering", "small_world_sigma"} <= set(props["property"])
+    assert set(props["network"]) == {"all", "attraction", "repulsion"}
+
+
+def test_network_proportionality_and_glasso(gradient_project):
+    from omiweave.analysis.network import network
+    m = gradient_project
+    pr = network(m, ["t"], method="proportionality", condition_on=["depth"], rank=None, min_abs_r=0.6)
+    assert _split(pr.tables["edges"]) == (28, 0)
+    gl = network(m, ["t"], method="glasso", condition_on=["depth"], rank=None)
+    tp, fp = _split(gl.tables["edges"])
+    assert tp >= 26 and fp <= 30
+    assert "stability" in gl.tables["edges"].columns and len(gl.tables["stars_path"]) >= 2
+
+
+def test_network_module_environment(gradient_project):
+    """Without conditioning, modules of depth responders are found and correlate with depth."""
+    from omiweave.analysis.network import network
+    r = network(gradient_project, ["t"], method="spearman", rank=None, min_abs_r=0.5, env=["depth"])
+    me = r.tables["module_environment"]
+    assert (me["spearman_rho"].abs() > 0.9).any()
+
+
+def test_network_in_pipeline(gradient_project, tmp_path):
+    from omiweave.pipeline import run_all
+    idx = run_all(gradient_project, str(tmp_path / "res"))
+    nets = {e["tag"]: e["status"] for e in idx if e["analysis"] == "network"}
+    assert nets == {"t_spearman": "ok", "t_glasso": "ok"}
+    assert os.path.exists(tmp_path / "res" / "layers" / "network" / "t_spearman" / "network.graphml")
+
+
+
+@pytest.fixture(scope="module")
+def guild_project(tmp_path_factory):
+    """Two guilds that exclude each other: guild A (T0-T5) rises when guild B (T6-T11) falls (latent
+    factor), independent of a step change between a 'surface' and a 'deep' zone that moves T12-T29."""
+    d = tmp_path_factory.mktemp("guilds")
+    rng = np.random.default_rng(11)
+    n = 60
+    zone = np.array(["surface"] * 15 + ["deep"] * 45)
+    step = (zone == "deep").astype(float)
+    latent = rng.normal(0, 1, n)
+    logab = np.zeros((n, 30))
+    for j in range(6):
+        logab[:, j] = 4 + latent + rng.normal(0, 0.3, n)
+    for j in range(6, 12):
+        logab[:, j] = 4 - latent + rng.normal(0, 0.3, n)
+    for j in range(12, 30):
+        logab[:, j] = 4 + (1.5 if j % 2 else -1.5) * step + rng.normal(0, 0.3, n)
+    ids = [f"S{i}" for i in range(n)]
+    t = pd.DataFrame(rng.poisson(np.exp(logab)).T, index=[f"T{j}" for j in range(30)], columns=ids)
+    t.index.name = "#OTU ID"
+    _tsv(t, d / "t.tsv")
+    _tsv(pd.DataFrame({"sample_id": ids, "zone": zone, "depth": np.linspace(0, 60, n)}), d / "s.tsv", index=False)
+    (d / "p.yaml").write_text("samples: s.tsv\nlayers:\n  t:\n    format: feature_table\n    table: t.tsv\n"
+                              "    feature_type: function\n")
+    return build_project(load_config(str(d / "p.yaml")))
+
+
+GA, GB = {f"t|T{j}" for j in range(6)}, {f"t|T{j}" for j in range(6, 12)}
+
+
+def test_attraction_and_repulsion_networks(guild_project):
+    """Positive edges inside each guild, negative edges between the guilds; modules = guilds;
+    modularity within [-0.5, 1] for every network (ST-008 G1)."""
+    from omiweave.analysis.network import network
+    r = network(guild_project, ["t"], method="spearman", condition_on=["zone"], rank=None, min_abs_r=0.5)
+    e = r.tables["edges"]
+    att, rep = e[e["sign"] == "attraction"], e[e["sign"] == "repulsion"]
+    guild = lambda n: "A" if n in GA else "B" if n in GB else "other"
+    assert ((att["source"].map(guild) == att["target"].map(guild)) | (att["source"].map(guild) == "other")).mean() > 0.9
+    inter = rep[(rep["source"].map(guild) != "other") & (rep["target"].map(guild) != "other")]
+    assert len(inter) >= 30 and (inter["source"].map(guild) != inter["target"].map(guild)).all()
+    nodes = r.tables["nodes"]
+    assert nodes.loc[list(GA), "module"].nunique() == 1 and nodes.loc[list(GB), "module"].nunique() == 1
+    assert nodes.loc[list(GA), "module"].iat[0] != nodes.loc[list(GB), "module"].iat[0]
+    assert (nodes.loc[list(GA | GB), "degree_repulsion"] >= 5).all()
+    props = r.tables["network_properties"].set_index(["network", "property"])["observed"]
+    for net in ["all", "attraction", "repulsion"]:
+        assert -0.5 <= props[(net, "modularity")] <= 1.0
+    assert "network_attraction" in r.figures and "network_repulsion" in r.figures
+    rb = r.tables["repulsion_between_modules"]
+    assert rb["repulsion_edges"].max() >= 30
+    assert any("join different attraction modules" in s for s in r.summary)
+
+
+def test_categorical_conditioning_removes_step(guild_project):
+    """ST-008 G5: a step gradient (surface vs deep) is removed by conditioning on the zone, not by a linear depth term."""
+    from omiweave.analysis.network import network
+    m = guild_project
+    other = lambda e: int((~e["source"].isin(GA | GB) & ~e["target"].isin(GA | GB)).sum())
+    lin = network(m, ["t"], method="spearman", condition_on=["depth"], rank=None, min_abs_r=0.5).tables["edges"]
+    cat = network(m, ["t"], method="spearman", condition_on=["zone"], rank=None, min_abs_r=0.5).tables["edges"]
+    assert other(lin) > 50 and other(cat) <= 5
+
+
+def test_cross_layer_same_feature_and_kpartite(tmp_path):
+    """ST-008 G6/G7: the same taxon in two layers is not an association; random graphs keep the layer partition."""
+    rng = np.random.default_rng(5)
+    n, ids = 40, [f"S{i}" for i in range(40)]
+    lat = rng.normal(0, 1, (n, 6))
+    base = np.exp(4 + lat @ rng.normal(0, 1, (6, 20)) * 0.4)
+    for name, noise in [("a", 0.1), ("b", 0.1)]:
+        t = pd.DataFrame(rng.poisson(base * np.exp(rng.normal(0, noise, base.shape))).T,
+                         index=[f"G{j}" for j in range(20)], columns=ids)
+        t.index.name = "#OTU ID"
+        _tsv(t, tmp_path / f"{name}.tsv")
+    _tsv(pd.DataFrame({"sample_id": ids}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n  a: {format: feature_table, table: a.tsv, feature_type: function}\n"
+                                     "  b: {format: feature_table, table: b.tsv, feature_type: function}\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    from omiweave.analysis.network import network
+    r = network(m, ["a", "b"], method="spearman", rank=None, min_abs_r=0.5)
+    e = r.tables["edges"]
+    assert not e["same_feature"].any()
+    assert any("same feature name in two layers" in c for c in r.caveats)
+    kept = network(m, ["a", "b"], method="spearman", rank=None, min_abs_r=0.5, exclude_same_feature=False).tables["edges"]
+    assert kept["same_feature"].sum() >= 15
+    props = r.tables["network_properties"].set_index(["network", "property"])
+    assert props.loc[("all", "clustering"), "random_mean"] == 0          # bipartite random graphs have no triangles
+
+
+def test_network_partition_params_and_common_factor(tmp_path, guild_project):
+    """ST-009 N1 (params in results_index.json), N3 (modules = partition behind Q), N2 (per-layer common factor)."""
+    import json
+    from networkx.algorithms.community import modularity
+    import networkx as nx
+    from omiweave.analysis.network import network
+    from omiweave.pipeline import run_all
+    r = network(guild_project, ["t"], method="spearman", condition_on=["zone"], rank=None, min_abs_r=0.5)
+    e, nodes = r.tables["edges"], r.tables["nodes"]
+    Gp = nx.Graph()
+    Gp.add_edges_from(zip(e.loc[e["weight"] > 0, "source"], e.loc[e["weight"] > 0, "target"]))
+    comm = [set(g.index) & set(Gp.nodes) for _, g in nodes[nodes["module"] > 0].groupby("module")]
+    props = r.tables["network_properties"].set_index(["network", "property"])["observed"]
+    assert np.isclose(props[("attraction", "modularity")], modularity(Gp, comm, weight=None))
+    assert any("modular" in s and "random networks" in s for s in r.summary)
+    assert r.params["modularity_verdict"] in {"modular", "weakly modular", "not more modular than random"}
+    idx = run_all(guild_project, str(tmp_path / "res"))
+    saved = json.load(open(tmp_path / "res" / "results_index.json", encoding="utf-8"))
+    net = [x for x in saved if x["analysis"] == "network" and x["status"] == "ok"]
+    assert net and "pc1_share" in net[0]["result_params"]
+    # two layers made from the same reads, each dominated by one factor -> per-layer caveat
+    rng = np.random.default_rng(2)
+    n, ids = 30, [f"S{i}" for i in range(30)]
+    f = rng.normal(0, 1, n)
+    for name in ["ec", "pw"]:
+        t = pd.DataFrame(np.exp(4 + np.outer(f, np.linspace(-1.5, 1.5, 15)) + rng.normal(0, 0.15, (n, 15))).T.round(),
+                         index=[f"{name}{j}" for j in range(15)], columns=ids)
+        t.index.name = "#OTU ID"
+        _tsv(t, tmp_path / f"{name}.tsv")
+    _tsv(pd.DataFrame({"sample_id": ids}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n"
+                                     "  ec: {format: feature_table, table: ec.tsv, feature_type: function, assay: metagenome}\n"
+                                     "  pw: {format: feature_table, table: pw.tsv, feature_type: function, assay: metagenome}\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    r2 = network(m, ["ec", "pw"], method="spearman", rank=None, min_abs_r=0.5)
+    assert any("ec (" in c and "pw (" in c and "common factor" in c for c in r2.caveats)
+    assert any("same reads: ec × pw" in c for c in r2.caveats)
+    r3 = network(m, ["ec", "pw"], method="spearman", rank=None, min_abs_r=0.5, exclude_same_source=True)
+    assert len(r3.tables["edges"]) == 0
+
+
+def test_network_robustness_check(guild_project):
+    """Conditioned on depth only, the surface/deep step still links T12-T29; a robustness check with
+    the zone keeps the guild edges and marks the step-driven ones as not robust."""
+    from omiweave.analysis.network import network
+    r = network(guild_project, ["t"], method="spearman", condition_on=["depth"], robustness_on=["zone"], rank=None,
+                min_abs_r=0.5)
+    e = r.tables["edges"]
+    guild = e["source"].isin(GA | GB) & e["target"].isin(GA | GB)
+    step = ~e["source"].isin(GA | GB) & ~e["target"].isin(GA | GB)
+    assert e.loc[guild, "robust"].mean() > 0.9
+    assert step.sum() > 50 and e.loc[step, "robust"].mean() < 0.1
+    assert any(s.startswith("Robustness") for s in r.summary)
+    nodes = r.tables["nodes"]
+    assert (nodes.loc[[n for n in nodes.index if n in GA | GB], "robust_share"] > 0.8).all()
+
+
+def test_permanova_strata_repeated_measures():
+    """10 subjects x 6 samples, strong subject effect, no group effect: free permutation inflates false
+    positives; whole-block permutation (group constant within subject) controls them. Within-subject time
+    effects are tested by permuting within blocks."""
+    from scipy.spatial.distance import pdist, squareform
+    from skbio import DistanceMatrix
+    from omiweave.analysis.diversity import permanova_test
+    fp_free = fp_strata = 0
+    for rep in range(20):
+        rng = np.random.default_rng(100 + rep)
+        subj = np.repeat(np.arange(10), 6)
+        X = rng.normal(0, 3, (10, 5))[subj] + rng.normal(0, 1, (60, 5))
+        group = np.where(subj < 5, "case", "control")
+        dm = DistanceMatrix(squareform(pdist(X)), [f"s{i}" for i in range(60)])
+        fp_free += permanova_test(dm, group, 199, rep)["p"] < 0.05
+        r = permanova_test(dm, group, 199, rep, strata=subj)
+        assert r["permutation"] == "whole strata" and r["n_blocks"] == 10 and r["distinct_splits"] == 126
+        fp_strata += r["p"] < 0.05
+    assert fp_free >= 8 and fp_strata <= 3
+    rng = np.random.default_rng(1)
+    subj = np.repeat(np.arange(10), 6)
+    time = np.tile(["t1", "t2"], 30)
+    X = rng.normal(0, 3, (10, 5))[subj] + rng.normal(0, 1, (60, 5)) + (time == "t2")[:, None] * 1.5
+    dm = DistanceMatrix(squareform(pdist(X)), [f"s{i}" for i in range(60)])
+    r = permanova_test(dm, time, 199, 1, strata=subj)
+    assert r["permutation"] == "within strata" and r["p"] < 0.05 and r["informative_blocks"] == 10
+    # PERMDISP with blocks: deterministic and same scheme
+    from omiweave.analysis.diversity import permdisp_test
+    a = permdisp_test(dm, time, 199, 1, strata=subj)
+    assert a == permdisp_test(dm, time, 199, 1, strata=subj) and a["permutation"] == "within strata"
+
+
+def test_harmonise_names_across_databases(tmp_path):
+    """SILVA (Illumina) vs NCBI (Emu) spellings of the same genera are matched in method_comparison."""
+    from omiweave.taxonomy import harmonise_name
+    assert harmonise_name("Clostridium_sensu_stricto_1") == "Clostridium"
+    assert harmonise_name("Candidatus Methanoperedens") == harmonise_name("Methanoperedens")
+    assert harmonise_name("[Eubacterium]_coprostanoligenes_group") == "Eubacterium coprostanoligenes"
+    assert harmonise_name("Firmicutes", "phylum") == "Bacillota"
+    assert harmonise_name("Euryarchaeota", "phylum") == "Euryarchaeota"
+    # ST-012 G1/G2/G3: clade placeholders stay apart; strain clusters map to their genus
+    assert harmonise_name("Subgroup_10") != harmonise_name("Subgroup_23")
+    assert harmonise_name("Marine_Benthic_Group_A") != harmonise_name("Marine_Benthic_Group_B")
+    assert harmonise_name("Synechococcus_CC9902") == "Synechococcus"
+    assert harmonise_name("Clostridium_J") == "Clostridium" and harmonise_name("Ruminococcus_1") == "Ruminococcus"
+    assert harmonise_name("Bacillus_A paranthracis") == "Bacillus paranthracis"
+    rng = np.random.default_rng(4)
+    ids = [f"S{i}" for i in range(12)]
+    silva = ["Clostridium_sensu_stricto_1", "Ruminococcus_1", "Candidatus_Methanoperedens"] + [f"G{j}" for j in range(12)]
+    ncbi = ["Clostridium", "Ruminococcus", "Candidatus Methanoperedens"] + [f"G{j}" for j in range(12)]
+    base = rng.gamma(2, 50, (15, 12))
+    for name, gen in [("ill", silva), ("ont", ncbi)]:
+        t = pd.DataFrame(rng.poisson(base), index=[f"{name}{j}" for j in range(15)], columns=ids)
+        t.index.name = "#OTU ID"
+        _tsv(t, tmp_path / f"{name}.tsv")
+        _tsv(pd.DataFrame({"otu": t.index, "taxonomy": [f"d__Bacteria;p__Firmicutes;c__C;o__O;f__F;g__{g}" for g in gen]}),
+             tmp_path / f"{name}_tax.tsv", index=False)
+    _tsv(pd.DataFrame({"sample_id": ids}), tmp_path / "s.tsv", index=False)
+    (tmp_path / "p.yaml").write_text("samples: s.tsv\nlayers:\n"
+                                     "  ill: {format: otu_table, table: ill.tsv, taxonomy: ill_tax.tsv, assay: amplicon, marker: 16S}\n"
+                                     "  ont: {format: otu_table, table: ont.tsv, taxonomy: ont_tax.tsv, assay: amplicon, marker: 16S}\n")
+    m = build_project(load_config(str(tmp_path / "p.yaml")))
+    from omiweave.analysis import integration
+    r = integration.method_comparison(m, "ill", "ont", "genus")
+    assert any("12 genus names shared before, 15 after" in s for s in r.summary)
+    assert (r.tables["per_taxon"]["detected_in"] == "both").sum() == 15
+
+
+# ---------------------------------------------------------------- second demo + repeated samples (D-026)
+@pytest.fixture(scope="module")
+def gut_project(tmp_path_factory):
+    from omiweave.demo import write_demo
+    d = tmp_path_factory.mktemp("gut")
+    cfg = load_config(write_demo(str(d), "gut"))
+    errors, _ = validate_config(cfg)
+    assert not errors
+    return build_project(cfg)
+
+
+def test_gut_demo_builds_all_layers(gut_project):
+    assert set(gut_project.mod) == {"amp16s", "mg_taxa", "mg_pathways", "metabolites"}
+    st = sample_table(gut_project)
+    assert st["subject"].nunique() == 16 and len(st) == 48
+
+
+def test_differential_tests_subjects_not_samples(gut_project):
+    """Diagnosis is constant per subject: the 16 subjects are the replicates, not the 48 samples.
+    The simulated effects (fewer butyrate producers, more Enterobacteriaceae in cases) are recovered."""
+    from omiweave.analysis.composition import differential, lefse
+    naive = differential(gut_project, "amp16s", "diagnosis", method="clr")
+    blocked = differential(gut_project, "amp16s", "diagnosis", method="clr", strata="subject")
+    assert blocked.params["tested_unit"] == "subject"
+    assert any("16 subject means" in c for c in blocked.caveats)
+    t = blocked.tables["kruskal"].set_index("feature")
+    assert t.loc["Escherichia-Shigella", "enriched_in"] == "case"
+    assert t.loc["Faecalibacterium", "enriched_in"] == "control"
+    assert t.loc["Faecalibacterium", "q_bh"] < 0.05
+    # pseudo-replication makes p-values smaller
+    assert naive.tables["kruskal"].set_index("feature").loc["Faecalibacterium", "p"] < t.loc["Faecalibacterium", "p"]
+    vis = differential(gut_project, "amp16s", "visit", method="clr", strata="subject")
+    assert any("varies within subject" in c for c in vis.caveats)
+    lf = lefse(gut_project, "amp16s", "diagnosis", strata="subject")
+    assert any("subject means" in c for c in lf.caveats)
+
+
+def test_readers_read_only_project_samples(tmp_path):
+    """ST-005 N8: with keep_samples the big public tables are read for the project's samples only,
+    and the values equal those of a full read."""
+    from omiweave.demo import write_demo
+    d = tmp_path / "g"
+    write_demo(str(d), "gut")
+    keep = {"P01_V1", "P02_V3", "P05_V2"}
+    for fmt, f in [("humann", "humann_pathabundance.tsv"), ("metaphlan", "metaphlan_merged.tsv"),
+                   ("feature_table", "asv_table.tsv"), ("metabolite_table", "metabolites.tsv")]:
+        full = readers.read_layer(fmt, table=str(d / f))
+        part = readers.read_layer(fmt, table=str(d / f), keep_samples=keep)
+        assert set(part.values.columns) == keep, fmt
+        pd.testing.assert_frame_equal(part.values[sorted(keep)], full.values[sorted(keep)], check_names=False)
+
+
+def test_projects_written_before_the_rename_open(tmp_path, gut_project):
+    """D-029: project.h5mu files written as omiXplore keep their settings under 'omixplore'."""
+    save_project(gut_project, str(tmp_path / "new.h5mu"))
+    import mudata as md
+    m = md.read_h5mu(str(tmp_path / "new.h5mu"))
+    m.uns["omixplore"] = m.uns.pop("omiweave")
+    for a in m.mod.values():
+        a.uns["omixplore"] = a.uns.pop("omiweave")
+    save_project(m, str(tmp_path / "old.h5mu"))
+    back = load_project(str(tmp_path / "old.h5mu"))
+    from omiweave.model import settings, layer_info
+    assert settings(back)["project"] == "demo_gut_cohort"
+    assert layer_info(back, "amp16s")["assay"] == "amplicon"
+
+
+def test_wizard_roles_and_layer_entries_st014(tmp_path):
+    """ST-014 G1/G2/G4: subjects with single samples are still offered as the repeated-sample unit;
+    group columns and ID-like columns are not preselected as groups. G5/G6: omic follows the assay;
+    EC tables with 'ID: description' rows are recognised and read without the UNGROUPED row."""
+    from omiweave.catalog import detect
+    from omiweave.io.readers import read_layer
+    from omiweave.wizard import column_roles, layer_entry
+    rng = np.random.default_rng(0)
+    parts = [f"P{i:02d}" for i in range(30)]
+    rows = []
+    for i, p in enumerate(parts):
+        for v in range(1 if i < 8 else 3):            # 8 participants with a single sample
+            rows.append({"sample_id": f"{p}_{v}", "participant": p, "diagnosis": ["CD", "UC", "nonIBD"][i % 3],
+                         "barcode": f"bc{len(rows):02d}", "age": int(rng.integers(20, 60))})
+    df = pd.DataFrame(rows)
+    roles = column_roles(df, "sample_id")
+    assert roles["blocks"][0] == "participant"
+    assert "diagnosis" not in roles["blocks"] and "barcode" not in roles["blocks"]
+    assert roles["groups"] == ["diagnosis"]
+    df2 = df.assign(sample_type=["sediment"] * (len(df) - 2) + ["water", "culture"])
+    assert "sample_type" not in column_roles(df2, "sample_id")["groups"]       # ST-015 N1
+    assert layer_entry("humann", {"table": "x"}, {"assay": "metatranscriptome"})["omic"] == "RNA"
+    prot = layer_entry("ko_table", {"table": "x"}, {"assay": "metaproteome", "kind": "spectral_counts"})
+    assert prot["omic"] == "protein" and prot["platform"] == "MS" and "marker" not in prot
+    ec = tmp_path / "ec.tsv"
+    ec.write_text("Gene\tA\tB\tC\nUNGROUPED\t50\t60\t70\n1.1.1.1: Alcohol dehydrogenase\t3\t4\t0\n"
+                  "1.2.1.12: GAPDH\t9\t1\t2\n2.7.7.7: DNA polymerase\t1\t1\t1\n", encoding="utf-8")
+    assert detect(str(ec))[0] == "ko_table"
+    imp = read_layer("ko_table", table=str(ec), split_feature_id=prot["split_feature_id"],
+                     drop_features=prot["drop_features"])
+    assert list(imp.values.index) == ["1.1.1.1", "1.2.1.12", "2.7.7.7"]

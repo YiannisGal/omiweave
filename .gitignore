@@ -1,0 +1,12 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+*.h5mu
+/demo*/
+/results*/
+/nf_results/
+/work/
+.nextflow*
+/build/
+/dist/
