@@ -184,6 +184,8 @@ def _from_pipeline_folder() -> None:
             return
         try:
             found, notes = scan(folder.strip())
+            from omiweave.upstream import platform_hints
+            notes = notes + platform_hints(folder.strip(), found)
         except FileNotFoundError:
             st.error(f"Not a folder: {folder}")
             return

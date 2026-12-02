@@ -219,7 +219,7 @@ Everything the app does is also available in the terminal, for scripts, servers 
 ```bash
 omiweave demo gut_demo --which gut                                # or: --which sediment
 omiweave validate gut_demo/omiweave.yaml                           # check a project file
-omiweave scan path/to/pipeline/results -s samples.tsv -w my_project  # find layers, write a project file
+omiweave scan path/to/pipeline/results -w my_project              # find layers, write a project file
 omiweave run gut_demo/omiweave.yaml -o gut_demo/results --offline  # all analyses + HTML report
 omiweave app gut_demo/results                                      # open the results in the app
 ```

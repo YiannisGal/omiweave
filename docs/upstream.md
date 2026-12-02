@@ -25,7 +25,12 @@ or `dada2/ASV_table.tsv` + `dada2/ASV_tax.<db>.tsv`), nf-core/taxprofiler
 (`bracken/<db>/bracken_<db>_combined_reports.txt`, `metaphlan/metaphlan_<db>_combined_reports.txt`), nf-core/mag
 (`GenomeBinning/depths/bins/bin_depths_summary.tsv`, `GenomeBinning/QC/checkm2_summary.tsv`,
 `Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
-joined tables, and recognises other tables by their content. With `-s samples.tsv -w <folder>` it writes a project file.
+joined tables, and recognises other tables by their content. With `-w <folder>` it writes a project file; the sample
+table is `-s samples.tsv`, or, if not given, taken from the run itself: the nf-core run parameters
+(`pipeline_info/params_*.json`) point to the samplesheet and, for nf-core/ampliseq, to the `--metadata` table (ID
+column), which is used as is. File columns of the samplesheet are dropped. The run parameters also set the platform:
+ampliseq `--sequencing_type` pacbio/nanopore/iontorrent, taxprofiler `instrument_platform`, nf-core/mag long and short
+reads (hybrid).
 
 **Hybrid and mixed read types:** a hybrid MAG set is one layer with `read_type: hybrid`.
 The same samples sequenced on two platforms are two layers; `method_comparison` then quantifies

@@ -18,9 +18,12 @@ Layouts (from the pipelines' output documentation):
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 from dataclasses import dataclass, field
+
+import pandas as pd
 
 from .catalog import DATA_TYPES, detect
 
@@ -139,3 +142,92 @@ def scan(folder: str) -> tuple[list[Found], list[str]]:
         names.add(name)
         add(Found("detected", dtype, name, {"table": p}, why))
     return found, notes
+
+
+# ----------------------------------------------------------------- run information (D-034)
+_FILE_COLUMNS = re.compile(r"^(fastq_\d|fasta|short_reads_\d|long_reads|.*reads.*|bam|bai|.*_path)$", re.I)
+
+
+def run_info(folder: str) -> dict:
+    """Parameters of the nf-core run that wrote `folder`: the newest pipeline_info/params_*.json
+    (input samplesheet, ampliseq `metadata`, `sequencing_type`), plus the samplesheet found
+    there or in the folder. Empty when nothing is found."""
+    folder = os.path.abspath(os.path.expanduser(folder))
+    info: dict = {}
+    params = sorted(glob.glob(os.path.join(folder, "**", "pipeline_info", "params_*.json"), recursive=True),
+                    key=os.path.getmtime)
+    if params:
+        try:
+            with open(params[-1], encoding="utf-8") as fh:
+                info["params"] = json.load(fh)
+            info["params_file"] = params[-1]
+        except (OSError, ValueError):
+            pass
+    p = info.get("params", {})
+    for key in ["input", "metadata"]:
+        v = p.get(key)
+        if isinstance(v, str) and os.path.isfile(v):
+            info[key] = v
+    if "input" not in info:
+        sheets = sorted(glob.glob(os.path.join(folder, "**", "samplesheet*.csv"), recursive=True))
+        if sheets:
+            info["input"] = sheets[0]
+    return info
+
+
+def sample_table(folder: str) -> tuple[pd.DataFrame | None, str]:
+    """A sample table for the run: the ampliseq metadata (ID column) if given, otherwise the
+    samplesheet without its file columns, one row per sample. Returns (table or None, source)."""
+    info = run_info(folder)
+    if info.get("metadata"):
+        t = pd.read_csv(info["metadata"], sep="\t", dtype=str)
+        t = t[~t.iloc[:, 0].astype(str).str.startswith("#")]           # QIIME 2 '#q2:types' row
+        idc = "ID" if "ID" in t.columns else t.columns[0]
+        return t.rename(columns={idc: "sample_id"}).drop_duplicates("sample_id"), info["metadata"]
+    if info.get("input"):
+        sep = "\t" if info["input"].endswith((".tsv", ".txt")) else ","
+        t = pd.read_csv(info["input"], sep=sep, dtype=str)
+        idc = next((c for c in ["sample", "sampleID", "sample_id", "ID"] if c in t.columns), t.columns[0])
+        keep = [c for c in t.columns if c == idc or not _FILE_COLUMNS.match(c)]
+        t = t[keep].rename(columns={idc: "sample_id"})
+        # one row per sample (runs/lanes collapse; a column that differs between runs is dropped)
+        varying = [c for c in t.columns if c != "sample_id" and t.groupby("sample_id")[c].nunique().max() > 1]
+        t = t.drop(columns=varying).drop_duplicates("sample_id")
+        return t, info["input"]
+    return None, ""
+
+
+def platform_hints(folder: str, found: list[Found]) -> list[str]:
+    """Set platform/read_type of the layers from the run parameters and samplesheet; returns notes."""
+    info = run_info(folder)
+    notes = []
+    p = info.get("params", {})
+    st = str(p.get("sequencing_type", "")).lower()
+    amp = {"pacbio": ("PacBio", "long"), "nanopore": ("ONT", "long"), "iontorrent": ("IonTorrent", "short")}.get(st)
+    sheet = None
+    if info.get("input"):
+        try:
+            sheet = pd.read_csv(info["input"], sep="\t" if info["input"].endswith((".tsv", ".txt")) else ",", dtype=str)
+        except Exception:  # noqa: BLE001
+            sheet = None
+    for f in found:
+        if f.pipeline.startswith("nf-core/ampliseq") and amp:
+            f.options.update(platform=amp[0], read_type=amp[1])
+            notes.append(f"{f.name}: sequencing_type {st} → platform {amp[0]}, {amp[1]} reads")
+        if sheet is not None and f.pipeline.startswith("nf-core/taxprofiler") and "instrument_platform" in sheet.columns:
+            plats = set(sheet["instrument_platform"].dropna().str.upper())
+            if plats == {"OXFORD_NANOPORE"}:
+                f.options.update(platform="ONT", read_type="long")
+            elif plats and plats <= {"ILLUMINA"}:
+                f.options.update(platform="Illumina", read_type="short")
+            elif len(plats) > 1:
+                notes.append(f"{f.name}: samples from {', '.join(sorted(plats))}; profiles of different platforms are "
+                             f"in one table")
+        if sheet is not None and f.pipeline == "nf-core/mag" and "long_reads" in sheet.columns:
+            has_long = sheet["long_reads"].fillna("").str.len().gt(0).any()
+            has_short = "short_reads_1" in sheet.columns and sheet["short_reads_1"].fillna("").str.len().gt(0).any()
+            if has_long and has_short:
+                f.options.update(read_type="hybrid", platform="hybrid")
+            elif has_long:
+                f.options.update(read_type="long", platform="ONT")
+    return notes

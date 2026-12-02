@@ -1047,3 +1047,56 @@ def test_scan_pipeline_folders(tmp_path):
     mags = m.mod["mags"]
     assert mags.n_obs == 48 and mags.var["Completeness"].notna().all() and (mags.var["genus"] == "Blautia").all()
     assert m.mod["amplicon"].n_vars > 0 and m.mod["mg_taxa" if "mg_taxa" in m.mod else "metaphlan_mpa"].n_obs == 48
+
+
+def test_within_near_threshold_flag(gut_project):
+    """ST-017 G1: features whose q could cross alpha by Monte-Carlo error are flagged."""
+    from omiweave.analysis.composition import differential
+    r = differential(gut_project, "amp16s", "visit", method="clr", strata="subject", permutations=99, seed=1)
+    t = r.tables["within_block"]
+    assert "near_threshold" in t.columns and t["near_threshold"].dtype == bool
+    far = t[~t["near_threshold"]]
+    assert ((far["q_bh"] < 0.05) | (far["q_bh"] >= 0.05)).all()
+
+
+def test_scan_writes_project_from_run_info(tmp_path):
+    """D-034: without --samples, the sample table comes from the run's ampliseq metadata (ID
+    column) or samplesheet; sequencing_type sets the platform of the amplicon layer."""
+    import json, shutil
+    from typer.testing import CliRunner
+    from omiweave.cli import app
+    from omiweave.demo import write_demo
+    src = tmp_path / "src"
+    write_demo(str(src), "gut")
+    res = tmp_path / "results"
+    (res / "qiime2/abundance_tables").mkdir(parents=True)
+    (res / "qiime2/taxonomy").mkdir(parents=True)
+    (res / "pipeline_info").mkdir()
+    shutil.copy(src / "asv_table.tsv", res / "qiime2/abundance_tables/feature-table.tsv")
+    shutil.copy(src / "asv_taxonomy.tsv", res / "qiime2/taxonomy/taxonomy.tsv")
+    st = pd.read_csv(src / "samples.tsv", sep="\t")
+    sheet = pd.DataFrame({"sample": st["sample_id"], "fastq_1": [f"/reads/{s}_R1.fq.gz" for s in st["sample_id"]],
+                          "run": "A"})
+    sheet.to_csv(tmp_path / "samplesheet.csv", index=False)
+    meta = st.rename(columns={"sample_id": "ID"})[["ID", "diagnosis", "visit"]]
+    meta.to_csv(tmp_path / "metadata.tsv", sep="\t", index=False)
+    (res / "pipeline_info/params_2026-12-02_10-00-00.json").write_text(json.dumps(
+        {"input": str(tmp_path / "samplesheet.csv"), "metadata": str(tmp_path / "metadata.tsv"),
+         "sequencing_type": "pacbio"}), encoding="utf-8")
+    out = tmp_path / "proj"
+    r = CliRunner().invoke(app, ["scan", str(res), "-w", str(out)])
+    assert r.exit_code == 0, r.output
+    assert "metadata.tsv" in r.output and "PacBio" in r.output
+    cfg = load_config(str(out / "omiweave.yaml"))
+    lay = cfg.layers[0]
+    assert lay.platform == "PacBio" and lay.read_type == "long"
+    t = pd.read_csv(out / "samples.tsv", sep="\t")
+    assert list(t.columns) == ["sample_id", "diagnosis", "visit"] and len(t) == 48
+    m = build_project(cfg)
+    assert m.mod["amplicon"].n_obs == 48
+    # samplesheet only (no metadata): file columns dropped
+    from omiweave.upstream import sample_table
+    (res / "pipeline_info/params_2026-12-02_10-00-00.json").write_text(json.dumps(
+        {"input": str(tmp_path / "samplesheet.csv")}), encoding="utf-8")
+    t2, source = sample_table(str(res))
+    assert source.endswith("samplesheet.csv") and list(t2.columns) == ["sample_id", "run"]

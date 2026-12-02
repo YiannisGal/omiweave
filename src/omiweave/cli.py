@@ -58,9 +58,11 @@ def scan(folder: str = typer.Argument(..., help="results folder of an upstream p
          samples: str = typer.Option(None, "--samples", "-s", help="sample table; with --write, a project file is written"),
          write: str = typer.Option(None, "--write", "-w", help="folder to write the project file omiweave.yaml into")):
     """List the layers OmiWeave finds in a pipeline results folder (and optionally write a project file)."""
+    from .upstream import platform_hints, sample_table
     from .upstream import scan as do_scan
     from .wizard import layer_entry, make_config, save_config
     found, notes = do_scan(folder)
+    notes += platform_hints(folder, found)
     if not found:
         typer.echo("No layers found.")
     for f in found:
@@ -69,9 +71,15 @@ def scan(folder: str = typer.Argument(..., help="results folder of an upstream p
         typer.echo(f"{f.name:<20} {f.label}  [{f.pipeline}]\n{'':<20} {files}" + (f"\n{'':<20} {f.note}" if f.note else ""))
     for n in notes:
         typer.echo(f"note: {n}")
+    if write and not samples:
+        table, source = sample_table(folder)
+        if table is None:
+            raise typer.BadParameter("no samplesheet found in the run folder: give the sample table with --samples")
+        os.makedirs(write, exist_ok=True)
+        samples = os.path.join(write, "samples.tsv")
+        table.to_csv(samples, sep="\t", index=False)
+        typer.echo(f"sample table from {source}: {samples} ({len(table)} samples; add your groups and measurements)")
     if write:
-        if not samples:
-            raise typer.BadParameter("--write needs --samples (the sample table)")
         layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
         cfg = make_config(os.path.basename(os.path.abspath(folder)) or "project", samples, None, [], [], layers,
                           {"permutations": 199}, base=write)

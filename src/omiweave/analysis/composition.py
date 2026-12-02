@@ -138,6 +138,12 @@ def _differential_within(df, g, blocks, levels, group, strata, method, rank, alp
         tab[f"mean_{lv}"] = rel.loc[gv.index[gv == lv], keep].mean().to_numpy()   # tested samples only
     tab = tab.dropna(subset=["p"])
     tab["q_bh"] = bh(tab["p"])
+    # ST-017 G1: permutation p-values carry Monte-Carlo error; where it could move a feature across the BH line,
+    # say so instead of letting the seed decide silently
+    se = np.sqrt(tab["p"] * (1 - tab["p"]) / (n_perm + 1))
+    q_lo = pd.Series(bh((tab["p"] - 2 * se).clip(lower=1 / (n_perm + 1))), index=tab.index)
+    q_hi = pd.Series(bh((tab["p"] + 2 * se).clip(upper=1)), index=tab.index)
+    tab["near_threshold"] = (q_lo < alpha) & (q_hi >= alpha)
     tab = tab.sort_values("p")
     res.tables["within_block"] = tab
     sig = list(tab.loc[tab["q_bh"] < alpha, "feature"])
@@ -158,9 +164,13 @@ def _differential_within(df, g, blocks, levels, group, strata, method, rank, alp
         pt["q_bh"] = bh(pt["p"])
         res.tables["pairwise"] = pt
     scale = "CLR" if method == "clr" else "relative abundance"
+    n_near = int(tab.loc[tab["q_bh"] < alpha, "near_threshold"].sum()) if len(sig) else 0
     res.summary.append(f"{len(sig)} of {len(tab)} {rank or 'features'} change between {group} groups within {strata} "
                        f"({out['n_blocks']} {strata}s with samples in two or more groups, {out['n_samples']} samples; "
                        f"permutation test within {strata} on {scale}, BH q < {alpha}).")
+    if n_near or tab["near_threshold"].any():
+        res.summary.append(f"{int(tab['near_threshold'].sum())} feature(s) lie within the permutation error of the q < {alpha} "
+                           f"line ('near_threshold'): whether they pass can change with the random seed.")
     if sig:
         top = tab.head(5)
         res.summary.append("Strongest: " + ", ".join(f"{r.feature} (higher in {r.enriched_in})" for r in top.itertuples()) + ".")
@@ -171,6 +181,8 @@ def _differential_within(df, g, blocks, levels, group, strata, method, rank, alp
                        f"p-value can pass the correction for {len(keep)} tests); with few {strata}s the number of distinct "
                        f"permutations may be smaller. Features are those present in ≥ {min_prevalence:.0%} of the tested "
                        f"samples; group means are of the tested samples.")
+    res.caveats.append("Features that co-vary (e.g. pathways of the same taxa) pass or fail together, so significant "
+                       "features are not independent findings.")
     return res
 
 
