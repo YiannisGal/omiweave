@@ -1181,6 +1181,23 @@ def test_scan_real_nfcore_layouts_st018(tmp_path):
     assert mags.n_vars == 3 and mags.var["BUSCO_Complete"].notna().all()           # G13, G16
     notes_mag = " ".join(mags.uns["omiweave"]["notes"])
     assert "unbinned/noclass" in notes_mag and "assembler-binner" in notes_mag     # G16, G17
+    log = "\n".join(m.uns["omiweave"]["build_log"])                                 # ST-019 G2
+    assert "removed the suffix" in log and "unbinned/noclass" in log and "WARNING: 2 assembler-binner sets" in log
+    assert "BUSCO" in log
+    # ST-019 G3: one binning set on request
+    cfg.layers[[l.name for l in cfg.layers].index("mags")].options["binning_set"] = "MEGAHIT-MetaBAT2"
+    m2 = build_project(cfg)
+    assert list(m2.mod["mags"].var_names) == ["MEGAHIT-MetaBAT2-pool.1.fa", "MEGAHIT-MetaBAT2-pool.2.fa"]
+    # ST-019 G1: a layer without data is skipped with a warning, the others build
+    with open(res / "metaphlan/metaphlan_metaphlan3_combined_reports.txt", "w", encoding="utf-8") as fh:
+        fh.write("#mpa_v30\nclade_name\t" + "\t".join(f"{s}_metaphlan3.metaphlan" for s in S) + "\nUNCLASSIFIED\t"
+                 + "\t".join(["100.0"] * 4) + "\n")
+    out3 = tmp_path / "proj3"
+    r = CliRunner().invoke(app, ["scan", str(res), "-s", str(tmp_path / "samples.tsv"), "-w", str(out3)])
+    assert r.exit_code == 0, r.output
+    m3 = build_project(load_config(str(out3 / "omiweave.yaml")))
+    assert "metaphlan_metaphlan3" not in m3.mod and "metaphlan_metaphlan4" in m3.mod
+    assert any("metaphlan_metaphlan3 skipped" in x for x in m3.uns["omiweave"]["build_log"])
 
 
 def test_metaphlan_all_unclassified_message(tmp_path):

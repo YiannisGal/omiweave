@@ -171,7 +171,8 @@ def _to_anndata(imp: Imported, lay: LayerConfig, samples: pd.Index, report: list
         values = values.drop(columns=empty)
         report.append(f"{lay.name}: {len(empty)} sample(s) with no non-zero value treated as not measured: {empty[:10]}")
         if values.shape[1] == 0:
-            raise ValueError(f"layer '{lay.name}': all samples are empty")
+            from .io.readers import EmptyLayer
+            raise EmptyLayer(f"layer '{lay.name}': all samples are empty")
     values = values.loc[values.fillna(0).abs().sum(axis=1) > 0]
     var = imp.var.reindex(values.index)
     var = var.astype({c: str for c in var.columns if var[c].dtype == object}).replace("nan", np.nan)
@@ -240,7 +241,12 @@ def build_project(cfg: ProjectConfig) -> md.MuData:
         kwargs = {"table": lay.table, "taxonomy": lay.taxonomy, "checkm2": lay.checkm2, "gtdbtk": lay.gtdbtk,
                    "keep_samples": _names_in_file(samples.index, lay)}
         kwargs.update(lay.options)
-        imp = read_layer(lay.format, **kwargs)
+        from .io.readers import EmptyLayer
+        try:
+            imp = read_layer(lay.format, **kwargs)
+        except EmptyLayer as exc:
+            report.append(f"warning: layer {lay.name} skipped: {exc}")
+            continue
         if lay.kind:
             imp.notes.append(f"value kind set to '{lay.kind}' in the configuration (reader: '{imp.kind}')")
             imp.kind = lay.kind
@@ -260,12 +266,19 @@ def build_project(cfg: ProjectConfig) -> md.MuData:
             imp = _exclude_taxa(imp, lay.exclude_taxa, report, lay.name)
         if lay.aggregate_by:
             imp = _aggregate(imp, lay.aggregate_by, report, lay.name)
-        mods[lay.name] = _to_anndata(imp, lay, samples.index, report)
+        try:
+            mods[lay.name] = _to_anndata(imp, lay, samples.index, report)
+        except EmptyLayer as exc:
+            report.append(f"warning: layer {lay.name} skipped: {exc}")
+            continue
+        report += [f"{lay.name}: {n}" for n in imp.notes]          # ST-019 G2: what each reader did
         report.append(f"{lay.name}: {mods[lay.name].n_obs} samples x {mods[lay.name].n_vars} features "
                       f"({lay.assay}/{lay.omic}/{lay.platform}/{imp.kind})")
         if lay.genome_functions and lay.assay == "mag":
             fname = f"{lay.name}_ko"
             mods[fname] = _mag_function_layer(mods[lay.name], lay.genome_functions, fname, report, fmap)
+    if not mods:
+        raise ValueError("no layer has data to analyse:\n  - " + "\n  - ".join(r for r in report if "skipped" in r))
     mdata = md.MuData(mods)
     obs = samples.reindex(mdata.obs_names)
     for c in obs.columns:

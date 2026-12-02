@@ -76,6 +76,10 @@ or `--which sediment`) contain complete examples.
 | `genome_functions` (alias `dram`) | genome × function annotation for a MAG layer; adds a derived `<layer>_ko` layer (community-weighted KO profile) |
 | `split_feature_id`, `drop_features` | `feature_table`: split `K00003: description` at the separator; remove rows such as `UNGROUPED` |
 | `min_count` | `emu`: floor for estimated counts (default 1) |
+| `sample_suffix` | text (or list) removed from the end of sample names before `sample_map`, e.g. `_db1.bracken.tsv` for nf-core/taxprofiler (scan sets it) |
+| `binning_set` | `mag_depths`: keep only bins of this assembler-binner set (e.g. `MEGAHIT-MetaBAT2`; a list for several); without it a warning lists the sets mixed in the table |
+| `keep_unbinned` | `mag_depths`: keep `unbinned`/`noclass` contig sets (default: removed) |
+| `busco` | `mag_depths`: BUSCO summary used for bin quality when there is no CheckM2 table |
 | `exclude_taxa` | remove features assigned to these names at any rank, e.g. `[Chloroplast, Mitochondria]`; the removed share is logged |
 | `stratified` | `humann`: keep `|`-stratified rows (default false) |
 

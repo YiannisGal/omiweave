@@ -24,6 +24,12 @@ from ..taxonomy import RANK_COLUMN_NAMES, RANKS, UNASSIGNED, label_at_rank, taxo
 KINDS = {"counts", "estimated_counts", "relative", "intensity", "coverage", "presence", "spectral_counts"}
 
 
+class EmptyLayer(ValueError):
+    """The file was read correctly but holds no data to analyse (e.g. every read UNCLASSIFIED,
+    every sample empty). The build skips such a layer with a warning (ST-019 G1); configuration
+    mistakes (no sample IDs match) still stop it."""
+
+
 @dataclass
 class Imported:
     values: pd.DataFrame            # features x samples
@@ -236,7 +242,7 @@ def read_metaphlan(table: str, level: str = "species", keep_samples=None, **_) -
     df = pd.read_csv(io.StringIO(text + "".join(body)), sep="\t", usecols=_column_filter(first, keep_samples))
     del body
     if df.empty:
-        raise ValueError(f"{table}: no rows at level {level} (e.g. all reads UNCLASSIFIED); nothing to analyse")
+        raise EmptyLayer(f"{table}: no rows at level {level} (e.g. all reads UNCLASSIFIED); nothing to analyse")
     cc = df.columns[0]
     last = df[cc].astype(str).str.split("|").str[-1]
     df = df[last.str.startswith(f"{letter}__")]
@@ -302,7 +308,7 @@ _PSEUDO_BIN = re.compile(r"(\.|_)(unbinned|noclass|lowDepth|tooShort)(\.|_|$)", 
 
 
 def read_mag_depths(table, checkm2=None, gtdbtk=None, busco=None, keep_samples=None, keep_unbinned: bool = False,
-                    **_) -> Imported:
+                    binning_set: str | list[str] | None = None, **_) -> Imported:
     """Per-sample depth of each bin, e.g. nf-core/mag `GenomeBinning/depths/bins/bin_depths_summary.tsv`
     (first column the bin, then one column per sample, optionally named 'Depth <sample>').
     Depth is coverage, not a read share: profiles are relative to the summed depth of the bins
@@ -324,10 +330,23 @@ def read_mag_depths(table, checkm2=None, gtdbtk=None, busco=None, keep_samples=N
     if pseudo and not keep_unbinned:
         values = values.drop(index=pseudo)
         notes.append(f"{len(pseudo)} unbinned/noclass contig sets removed (not genomes; keep with keep_unbinned: true).")
-    sets = {m.group(1) for g in values.index if (m := re.match(r"^([A-Za-z0-9]+-[A-Za-z0-9]+)-", str(g)))}
-    if len(sets) > 1:
-        notes.append(f"{len(sets)} assembler-binner combinations in one table ({', '.join(sorted(sets))}): the same genome "
-                     f"can appear once per combination. Use dereplicated or refined bins (DAS Tool) for profiles.")
+    def bin_set(g):
+        m = re.match(r"^([A-Za-z0-9]+-[A-Za-z0-9]+)-", str(g))
+        return m.group(1) if m else None
+    sets = sorted({s for s in map(bin_set, values.index) if s})
+    if binning_set:
+        want = [binning_set] if isinstance(binning_set, str) else list(binning_set)
+        unknown = [w for w in want if w not in sets]
+        if unknown:
+            raise ValueError(f"{table}: binning_set {unknown} not in the table (sets: {', '.join(sets)})")
+        values = values.loc[[bin_set(g) in want for g in values.index]]
+        notes.append(f"bins of {', '.join(want)} only (binning_set); other sets: "
+                     f"{', '.join(s for s in sets if s not in want) or 'none'}.")
+    elif len(sets) > 1:
+        counts = pd.Series([bin_set(g) for g in values.index]).value_counts()
+        notes.append(f"WARNING: {len(sets)} assembler-binner sets in one table ({', '.join(f'{s} {n}' for s, n in counts.items())} "
+                     f"bins): the same genome can appear once per set, which inflates richness and shares. Choose one "
+                     f"with the layer option binning_set (e.g. binning_set: {counts.index[0]}), or use refined (DAS Tool) bins.")
     var = _annotate_genomes(values, checkm2, gtdbtk, notes, busco)
     return Imported(values, var, "coverage", notes)
 

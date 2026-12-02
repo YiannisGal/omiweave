@@ -92,6 +92,9 @@ def scan(folder: str = typer.Argument(..., help="results folder of an upstream p
             else os.path.basename(root)
         cfg = make_config(name or "project", samples, idc, roles["groups"], roles["numeric"], layers,
                           {"permutations": 199}, base=write)
+        if not roles["groups"]:
+            typer.echo("note: no groups set: no column of the sample table has two or more categories with at least "
+                       "two samples each. Add `groups:` by hand if you want group comparisons.")
         path = save_config(cfg, write)
         typer.echo(f"project file: {path}\nEdit groups, environment and marker/target, then: omiweave validate {path}")
 
@@ -152,6 +155,9 @@ def run(config: str, outdir: str = typer.Option("results", "-o", "--outdir"), of
     from .report import build_report
     os.makedirs(outdir, exist_ok=True)
     m = build_project(load_config(config))
+    if verbose:
+        for line in m.uns["omiweave"]["build_log"]:
+            typer.echo(f"build: {line}")
     save_project(m, os.path.join(outdir, "project.h5mu"))
     idx = run_all(m, outdir)
     path = build_report(m, outdir, offline=offline)
