@@ -49,7 +49,7 @@ def demo(outdir: str = typer.Argument("omiweave_demo"),
     """Write a synthetic multi-omics demo dataset and its config."""
     from .demo import DEMOS, write_demo
     path = write_demo(outdir, which)
-    typer.echo(f"{DEMOS[which][0]}\ndemo config: {path}\nnext: omiweave run {path} -o {os.path.join(outdir, "results")} --offline")
+    typer.echo(f"{DEMOS[which][0]}\ndemo config: {path}\nnext: omiweave run {path} -o {os.path.join(outdir, 'results')} --offline")
 
 
 @app.command()

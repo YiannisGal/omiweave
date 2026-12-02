@@ -950,3 +950,12 @@ def test_wizard_roles_and_layer_entries_st014(tmp_path):
     imp = read_layer("ko_table", table=str(ec), split_feature_id=prot["split_feature_id"],
                      drop_features=prot["drop_features"])
     assert list(imp.values.index) == ["1.1.1.1", "1.2.1.12", "2.7.7.7"]
+
+
+def test_cli_demo_command(tmp_path):
+    """The first command a new user runs (Python 3.10 rejected an f-string here; CI smoke test)."""
+    from typer.testing import CliRunner
+    from omiweave.cli import app
+    r = CliRunner().invoke(app, ["demo", str(tmp_path / "g"), "--which", "gut"])
+    assert r.exit_code == 0, r.output
+    assert "omiweave run" in r.output and (tmp_path / "g" / "omiweave.yaml").exists()
