@@ -18,6 +18,15 @@ OmiWeave starts where read processing ends (D-001). Each row is one **layer** in
 | Isolates | — | culturomics + genome QC | isolate table (`isolate_id`, `taxonomy`, optional `linked_mag`, `best_otu`) | `isolates:` key | — |
 | Environment | — | — | sample table columns | `samples:` + `environment:` | — |
 
+**Finding the layers automatically:** `omiweave scan <results folder>` (or *Add layers from a pipeline
+results folder* in the app) looks for the documented outputs of nf-core/ampliseq
+(`qiime2/abundance_tables/feature-table.tsv`, `qiime2/taxonomy/taxonomy.tsv`, `qiime2/phylogenetic_tree/tree.nwk`,
+or `dada2/ASV_table.tsv` + `dada2/ASV_tax.<db>.tsv`), nf-core/taxprofiler
+(`bracken/<db>/bracken_<db>_combined_reports.txt`, `metaphlan/metaphlan_<db>_combined_reports.txt`), nf-core/mag
+(`GenomeBinning/depths/bins/bin_depths_summary.tsv`, `GenomeBinning/QC/checkm2_summary.tsv`,
+`Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
+joined tables, and recognises other tables by their content. With `-s samples.tsv -w <folder>` it writes a project file.
+
 **Hybrid and mixed read types:** a hybrid MAG set is one layer with `read_type: hybrid`.
 The same samples sequenced on two platforms are two layers; `method_comparison` then quantifies
 how they differ at a shared rank.

@@ -53,6 +53,33 @@ def demo(outdir: str = typer.Argument("omiweave_demo"),
 
 
 @app.command()
+def scan(folder: str = typer.Argument(..., help="results folder of an upstream pipeline (nf-core/ampliseq, "
+                                                  "taxprofiler, mag, Emu, HUMAnN, or any folder of tables)"),
+         samples: str = typer.Option(None, "--samples", "-s", help="sample table; with --write, a project file is written"),
+         write: str = typer.Option(None, "--write", "-w", help="folder to write the project file omiweave.yaml into")):
+    """List the layers OmiWeave finds in a pipeline results folder (and optionally write a project file)."""
+    from .upstream import scan as do_scan
+    from .wizard import layer_entry, make_config, save_config
+    found, notes = do_scan(folder)
+    if not found:
+        typer.echo("No layers found.")
+    for f in found:
+        files = ", ".join(f"{k}={os.path.relpath(v if isinstance(v, str) else v[0], folder)}"
+                          for k, v in f.files.items() if v)
+        typer.echo(f"{f.name:<20} {f.label}  [{f.pipeline}]\n{'':<20} {files}" + (f"\n{'':<20} {f.note}" if f.note else ""))
+    for n in notes:
+        typer.echo(f"note: {n}")
+    if write:
+        if not samples:
+            raise typer.BadParameter("--write needs --samples (the sample table)")
+        layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+        cfg = make_config(os.path.basename(os.path.abspath(folder)) or "project", samples, None, [], [], layers,
+                          {"permutations": 199}, base=write)
+        path = save_config(cfg, write)
+        typer.echo(f"project file: {path}\nEdit groups, environment and marker/target, then: omiweave validate {path}")
+
+
+@app.command()
 def validate(config: str):
     """Check a configuration; exit code 1 on errors."""
     from .config import load_config, validate_config

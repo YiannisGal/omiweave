@@ -135,3 +135,33 @@ def test_wizard_end_to_end(tmp_path):
     cfg = load_config(str(folder / "omiweave.yaml"))
     assert cfg.analysis["strata"] == "subject" and cfg.groups == ["diagnosis"]
     assert cfg.analysis["permutations"] == 199 and cfg.analysis["mofa"] is False   # quick first look (default)
+
+
+def test_wizard_adds_layers_from_pipeline_folder(tmp_path):
+    """D-033: step 3 finds the layers of a pipeline results folder and adds the ticked ones."""
+    import shutil
+    from omiweave.demo import write_demo
+    src = tmp_path / "files"
+    write_demo(str(src), "gut")
+    res = tmp_path / "results"
+    (res / "qiime2/abundance_tables").mkdir(parents=True)
+    (res / "qiime2/taxonomy").mkdir(parents=True)
+    (res / "metaphlan").mkdir()
+    shutil.copy(src / "asv_table.tsv", res / "qiime2/abundance_tables/feature-table.tsv")
+    shutil.copy(src / "asv_taxonomy.tsv", res / "qiime2/taxonomy/taxonomy.tsv")
+    shutil.copy(src / "metaphlan_merged.tsv", res / "metaphlan/metaphlan_mpa_combined_reports.txt")
+    at = st_testing.AppTest.from_function(_plain, args=("page_new",), default_timeout=300)
+    at.run()
+    at.text_input(key="wz_name").input("scan test").run()
+    at.text_input(key="wz_folder_scan_test").set_value(str(tmp_path / "proj")).run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    at.radio(key="wz_samples_how").set_value("Path on this computer").run()
+    at.text_input(key="wz_samples_path").input(str(src / "samples.tsv")).run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    at.text_input(key="wz_scan_dir").input(str(res)).run()
+    assert not at.exception, [e.value for e in at.exception]
+    [b for b in at.button if b.label == "Check and add the ticked layers"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    layers = at.session_state["wz"]["layers"]
+    assert {"amplicon", "metaphlan_mpa"} <= set(layers), list(layers)
+    assert layers["amplicon"]["check"]["n_samples"] == 48

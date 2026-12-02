@@ -240,6 +240,62 @@ def read_metaphlan(table: str, level: str = "species", keep_samples=None, **_) -
     return Imported(values.groupby(level=0, dropna=False).sum(), tax[~tax.index.duplicated()], "relative")
 
 
+_GENOME_EXT = re.compile(r"(\.(fa|fasta|fna|fas))?(\.gz)?$", re.I)
+
+
+def genome_key(name) -> str:
+    """Genome names without a FASTA extension: 'bin.12.fa' and 'bin.12' are one genome
+    (binners, CheckM and GTDB-Tk differ in whether they keep it)."""
+    return _GENOME_EXT.sub("", str(name).strip())
+
+
+def _annotate_genomes(values: pd.DataFrame, checkm2, gtdbtk, notes: list[str]) -> pd.DataFrame:
+    var = pd.DataFrame(index=values.index)
+    keys = pd.Index([genome_key(g) for g in values.index])
+    if checkm2:
+        q = _concat_annotation(checkm2, "Name")
+        q.index = [genome_key(i) for i in q.index]
+        q = q[~q.index.duplicated()]
+        cols = [c for c in ["Completeness", "Contamination", "Genome_Size", "GC_Content"] if c in q.columns]
+        var[cols] = q.reindex(keys)[cols].to_numpy()
+        miss = [g for g, k in zip(values.index, keys) if k not in q.index]
+        if miss:
+            notes.append(f"{len(miss)} genome(s) without CheckM2 quality: {miss[:5]}")
+    if gtdbtk:
+        g = _concat_annotation(gtdbtk, "user_genome")
+        g.index = [genome_key(i) for i in g.index]
+        g = g[~g.index.duplicated()]
+        tax = taxonomy_table(g["classification"]).reindex(keys)
+        tax.index = values.index
+        var = var.join(tax)
+        miss = [x for x, k in zip(values.index, keys) if k not in g.index]
+        if miss:
+            notes.append(f"{len(miss)} genome(s) without GTDB-Tk taxonomy: {miss[:5]}")
+    return var
+
+
+def read_mag_depths(table, checkm2=None, gtdbtk=None, keep_samples=None, **_) -> Imported:
+    """Per-sample depth of each bin, e.g. nf-core/mag `GenomeBinning/depths/bins/bin_depths_summary.tsv`
+    (first column the bin, then one column per sample, optionally named 'Depth <sample>').
+    Depth is coverage, not a read share: profiles are relative to the summed depth of the bins
+    in each sample."""
+    frames = []
+    for p in _paths(table):
+        d = _read_table(p)
+        frames.append(d.set_index(d.columns[0]))
+    df = pd.concat(frames, axis=1)
+    df.index = df.index.astype(str)
+    df.columns = [re.sub(r"^Depth\s+", "", str(c)) for c in df.columns]
+    cols = _numeric_columns(df, exclude=set())
+    if keep_samples is not None:
+        cols = [c for c in cols if c in set(map(str, keep_samples))]
+    values = df[cols].astype(float).fillna(0)
+    notes = ["MAG depths (median coverage per bin): profiles are shares of the summed bin depth per sample, "
+             "not of the reads; unbinned reads are not counted."]
+    var = _annotate_genomes(values, checkm2, gtdbtk, notes)
+    return Imported(values, var, "coverage", notes)
+
+
 def read_coverm(table, method: str | None = None, checkm2=None, gtdbtk=None, **_) -> Imported:
     """CoverM `genome` output (Genome, '<sample> <Method>' columns); `table` may be a list
     or glob of per-sample files. Annotates MAGs with CheckM2 quality and GTDB-Tk
@@ -266,19 +322,7 @@ def read_coverm(table, method: str | None = None, checkm2=None, gtdbtk=None, **_
         mapped = (100 - allv.loc["unmapped"].astype(float)) / 100
         sample_info = pd.DataFrame({"mapped_fraction": mapped})
     values = allv.drop(index=["unmapped"], errors="ignore").fillna(0).astype(float)
-    var = pd.DataFrame(index=values.index)
-    if checkm2:
-        q = _concat_annotation(checkm2, "Name")
-        var = var.join(q[[c for c in ["Completeness", "Contamination", "Genome_Size", "GC_Content"] if c in q.columns]])
-        miss = [g for g in values.index if g not in q.index]
-        if miss:
-            notes.append(f"{len(miss)} genome(s) without CheckM2 quality: {miss[:5]}")
-    if gtdbtk:
-        g = _concat_annotation(gtdbtk, "user_genome")
-        var = var.join(taxonomy_table(g["classification"]))
-        miss = [x for x in values.index if x not in g.index]
-        if miss:
-            notes.append(f"{len(miss)} genome(s) without GTDB-Tk taxonomy: {miss[:5]}")
+    var = _annotate_genomes(values, checkm2, gtdbtk, notes)
     kind = {"Read Count": "counts", "Relative Abundance (%)": "relative"}.get(method or "", "coverage")
     return Imported(values, var, kind, notes, sample_info)
 
@@ -411,6 +455,7 @@ READERS = {
     "bracken": read_bracken,
     "metaphlan": read_metaphlan,
     "coverm": read_coverm,
+    "mag_depths": read_mag_depths,
     "featurecounts": read_featurecounts,
     "salmon": read_salmon,
     "maxquant": read_maxquant,

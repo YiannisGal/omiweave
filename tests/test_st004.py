@@ -1002,3 +1002,48 @@ def test_within_differential_seed_stable_and_no_absent_features(gut_project):
     assert sa == sb
     t = a.tables["within_block"]
     assert (t[[c for c in t.columns if c.startswith("mean_")]].sum(axis=1) > 0).all()
+
+
+def test_scan_pipeline_folders(tmp_path):
+    """D-033: layers are found in nf-core-shaped results folders (documented paths), MAG names
+    match CheckM2/GTDB-Tk with or without '.fa', and the written project builds."""
+    from omiweave.demo import write_demo
+    from omiweave.upstream import scan
+    from omiweave.wizard import layer_entry, make_config, save_config
+    import shutil
+    src = tmp_path / "src"
+    write_demo(str(src), "gut")
+    res = tmp_path / "results"
+    (res / "qiime2/abundance_tables").mkdir(parents=True)
+    (res / "qiime2/taxonomy").mkdir(parents=True)
+    shutil.copy(src / "asv_table.tsv", res / "qiime2/abundance_tables/feature-table.tsv")
+    shutil.copy(src / "asv_taxonomy.tsv", res / "qiime2/taxonomy/taxonomy.tsv")
+    (res / "metaphlan").mkdir()
+    shutil.copy(src / "metaphlan_merged.tsv", res / "metaphlan/metaphlan_mpa_combined_reports.txt")
+    (res / "humann").mkdir()
+    shutil.copy(src / "humann_pathabundance.tsv", res / "humann/joined_pathabundance.tsv")
+    # nf-core/mag: bin depths with '.fa', CheckM2 and GTDB-Tk without
+    samples = pd.read_csv(src / "samples.tsv", sep="\t")["sample_id"].tolist()
+    rng = np.random.default_rng(0)
+    bins = [f"MEGAHIT-MetaBAT2-pool.{i}.fa" for i in range(1, 6)]
+    (res / "GenomeBinning/depths/bins").mkdir(parents=True)
+    (res / "GenomeBinning/QC").mkdir(parents=True)
+    (res / "Taxonomy/GTDB-Tk").mkdir(parents=True)
+    pd.DataFrame(rng.gamma(2, 3, (5, len(samples))).round(2), index=pd.Index(bins, name="bin"),
+                 columns=[f"Depth {s}" for s in samples]).to_csv(res / "GenomeBinning/depths/bins/bin_depths_summary.tsv", sep="\t")
+    pd.DataFrame({"Name": [b[:-3] for b in bins], "Completeness": 90.0, "Contamination": 2.0}) \
+        .to_csv(res / "GenomeBinning/QC/checkm2_summary.tsv", sep="\t", index=False)
+    pd.DataFrame({"user_genome": [b[:-3] for b in bins],
+                  "classification": ["d__Bacteria;p__Bacillota;c__Clostridia;o__Lachnospirales;f__Lachnospiraceae;g__Blautia;s__"] * 5}) \
+        .to_csv(res / "Taxonomy/GTDB-Tk/gtdbtk_summary.tsv", sep="\t", index=False)
+    found, notes = scan(str(res))
+    kinds = {f.dtype: f for f in found}
+    assert set(kinds) == {"amplicon_table", "metaphlan", "mag_depths", "humann"}, [(f.dtype, f.files) for f in found]
+    assert kinds["amplicon_table"].files["taxonomy"].endswith("taxonomy.tsv")
+    assert kinds["mag_depths"].files["checkm2"] and kinds["mag_depths"].files["gtdbtk"]
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = make_config("scan_test", str(src / "samples.tsv"), "sample_id", ["diagnosis"], [], layers, base=str(tmp_path))
+    m = build_project(load_config(save_config(cfg, str(tmp_path))))
+    mags = m.mod["mags"]
+    assert mags.n_obs == 48 and mags.var["Completeness"].notna().all() and (mags.var["genus"] == "Blautia").all()
+    assert m.mod["amplicon"].n_vars > 0 and m.mod["mg_taxa" if "mg_taxa" in m.mod else "metaphlan_mpa"].n_obs == 48

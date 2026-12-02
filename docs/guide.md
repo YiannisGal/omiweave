@@ -107,7 +107,9 @@ it can also be kept in its own table and joined; see docs/configuration.md, `sam
    IDs, which columns are groups, which are measured variables, and whether samples are repeated
    per subject, site, core or plot. Check the preselected groups: a group has a few categories
    (treatment, site, diagnosis); a column with one value per subject or per barcode is not a group.
-3. *Layers*: add one table at a time. OmiWeave recognises the common formats and fills in what the
+3. *Layers*: if a pipeline wrote all your tables into one results folder (nf-core/ampliseq,
+   nf-core/taxprofiler, nf-core/mag, Emu, HUMAnN), open **Add layers from a pipeline results
+   folder**, type the folder's path and tick the layers to add. Otherwise add one table at a time. OmiWeave recognises the common formats and fills in what the
    table is; check the data type, add the optional extra files, and press **Check and add this
    layer**. It reads the file exactly as the final build will and tells you how many samples
    matched. If none match, the sample IDs differ between the table and the sample table. Columns of
@@ -140,6 +142,7 @@ repeats everything. Edit the YAML for options the wizard does not show (docs/con
 | **Shotgun read profile (Kraken2 + Bracken)** | Kraken2/Bracken, nf-core/taxprofiler | Bracken table(s); Sample name map (file name → sample ID) (optional) |
 | **Shotgun read profile (MetaPhlAn)** | MetaPhlAn 2–4 (merge_metaphlan_tables.py), bioBakery | Merged MetaPhlAn table; Sample name map (file name → sample ID) (optional) |
 | **Genomes from metagenomes (MAGs) with CoverM** | CoverM genome, CheckM2, GTDB-Tk, DRAM, nf-core/mag | CoverM genome table(s); CheckM2 quality_report.tsv (optional); GTDB-Tk summary (bac120 and/or ar53) (optional); Genome functions (DRAM annotations.tsv or a KO × genome table) (optional); Sample name map (file name → sample ID) (optional) |
+| **Genomes from metagenomes (MAGs): bin depths from nf-core/mag** | nf-core/mag (bin_depths_summary.tsv) | bin_depths_summary.tsv (or bin_refined_depths_summary.tsv); CheckM2 summary (checkm2_summary.tsv) (optional); GTDB-Tk summary (gtdbtk_summary.tsv) (optional); Genome functions (DRAM annotations.tsv or a KO × genome table) (optional); Sample name map (file name → sample ID) (optional) |
 | **Functional profile (HUMAnN)** | HUMAnN 3/4 (humann_join_tables, humann_regroup_table) | Joined pathabundance or genefamilies table; Sample name map (file name → sample ID) (optional) |
 | **Function table (KO, EC, COG) of a metagenome, metatranscriptome or metaproteome** | eggNOG-mapper, DRAM, MicrobeAnnotator, HUMAnN regrouped tables, metaproteomic function tables, any count table | Function × sample table; Sample name map (file name → sample ID) (optional) |
 | **Metatranscriptome (featureCounts)** | featureCounts (Subread), nf-core/rnaseq-style mapping | featureCounts output; Gene → function table (e.g. gene_id, KO) (optional); Sample name map (file name → sample ID) (optional) |

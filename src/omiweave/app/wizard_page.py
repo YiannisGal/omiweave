@@ -172,12 +172,65 @@ def _layer_table() -> None:
         st.rerun()
 
 
+def _from_pipeline_folder() -> None:
+    """Find layers in the results folder of nf-core/ampliseq, taxprofiler, mag, Emu or HUMAnN (D-033)."""
+    from omiweave.upstream import scan
+    w = _w()
+    with st.expander("Add layers from a pipeline results folder (nf-core/ampliseq, taxprofiler, mag, Emu, HUMAnN …)"):
+        st.caption("Type the path of the folder your pipeline wrote (on the computer running OmiWeave). OmiWeave "
+                   "looks for the pipelines' documented output files and recognises other tables by their content.")
+        folder = st.text_input("Results folder", key="wz_scan_dir", placeholder="/path/to/pipeline/results")
+        if not folder.strip():
+            return
+        try:
+            found, notes = scan(folder.strip())
+        except FileNotFoundError:
+            st.error(f"Not a folder: {folder}")
+            return
+        for n in notes:
+            st.caption(n)
+        found = [f for f in found if f.name not in w["layers"]]
+        if not found:
+            st.info("No new layers found in this folder.")
+            return
+        table = pd.DataFrame({"add": True, "layer": [f.name for f in found], "data type": [f.label for f in found],
+                              "from": [f.pipeline for f in found],
+                              "file": [os.path.relpath(f.files["table"] if isinstance(f.files["table"], str)
+                                                       else f.files["table"][0], folder.strip()) for f in found],
+                              "note": [f.note for f in found]})
+        edited = st.data_editor(table, hide_index=True, width="stretch", key="wz_scan_table",
+                                disabled=["data type", "from", "file", "note"])
+        if st.button("Check and add the ticked layers", type="primary", key="wz_scan_add"):
+            msgs = []
+            for f, row in zip(found, edited.itertuples()):
+                if not row.add:
+                    continue
+                name = _slug(str(row.layer))
+                if name in w["layers"]:
+                    msgs.append(("error", f"{name}: a layer with this name exists"))
+                    continue
+                spec = wz.layer_entry(f.dtype, f.files, options=f.options)
+                with st.spinner(f"Reading {name}…"):
+                    res = wz.check_layer(name, spec, w["samples"], w["id_col"], w["folder"])
+                if res.get("error") or not res.get("n_samples"):
+                    msgs.append(("error", f"{name}: " + (res.get("error") or "no sample matched the sample table")))
+                    continue
+                w["layers"][name] = {"dtype": f.dtype, "spec": spec, "check": res}
+                msgs.append(("success", f"{name}: {res['n_features']} features, {res['n_samples']} samples matched"))
+            S["wz_scan_msgs"] = msgs
+            st.rerun()
+        for kind, m in S.get("wz_scan_msgs", []):
+            getattr(st, kind)(m)
+        st.caption("Check marker and target of amplicon layers in omiweave.yaml (16S/Prokaryotes is assumed).")
+
+
 def _step_layers() -> None:
     w = _w()
     st.markdown("## Layers")
     st.markdown("A layer is **one table of one omic from one method**: e.g. a 16S ASV table, a MetaPhlAn profile, "
                 "MAG abundances, a proteome. Add as many as you have; they do not need to cover the same samples.")
     _layer_table()
+    _from_pipeline_folder()
     st.markdown("### Add a layer")
     n = len(w["layers"])
     main = file_input("Main table", f"wz_l{n}_table", sub=f"layer{n + 1}", multiple=True, required=True,

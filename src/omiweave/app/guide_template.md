@@ -107,7 +107,9 @@ it can also be kept in its own table and joined; see docs/configuration.md, `sam
    IDs, which columns are groups, which are measured variables, and whether samples are repeated
    per subject, site, core or plot. Check the preselected groups: a group has a few categories
    (treatment, site, diagnosis); a column with one value per subject or per barcode is not a group.
-3. *Layers*: add one table at a time. OmiWeave recognises the common formats and fills in what the
+3. *Layers*: if a pipeline wrote all your tables into one results folder (nf-core/ampliseq,
+   nf-core/taxprofiler, nf-core/mag, Emu, HUMAnN), open **Add layers from a pipeline results
+   folder**, type the folder's path and tick the layers to add. Otherwise add one table at a time. OmiWeave recognises the common formats and fills in what the
    table is; check the data type, add the optional extra files, and press **Check and add this
    layer**. It reads the file exactly as the final build will and tells you how many samples
    matched. If none match, the sample IDs differ between the table and the sample table. Columns of

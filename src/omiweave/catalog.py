@@ -93,6 +93,18 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
         "Genome\tS01 Relative Abundance (%)\tS02 Relative Abundance (%)\nunmapped\t71.2\t80.4\nbin.12\t3.1\t0.8",
         {"platform": ["Illumina", "ONT", "PacBio", "hybrid"], "read_type": ["short", "long", "hybrid"]}),
     DataType(
+        "mag_depths", "Genomes from metagenomes (MAGs): bin depths from nf-core/mag", "nf-core/mag (bin_depths_summary.tsv)",
+        "mag_depths",
+        "Median coverage of each bin per sample. Profiles are shares of the summed bin depth per sample (unbinned "
+        "reads are not counted). Add CheckM2 and GTDB-Tk summaries and DRAM functions as for CoverM.",
+        dict(assay="mag", omic="DNA", feature_type="genome", platform="Illumina", read_type="short", marker="shotgun"),
+        (FileSlot(_TABLE, "bin_depths_summary.tsv (or bin_refined_depths_summary.tsv)", True),
+         FileSlot("checkm2", "CheckM2 summary (checkm2_summary.tsv)", False),
+         FileSlot("gtdbtk", "GTDB-Tk summary (gtdbtk_summary.tsv)", False, multiple=True),
+         FileSlot("genome_functions", "Genome functions (DRAM annotations.tsv or a KO × genome table)", False)),
+        "bin\tS01\tS02\nMEGAHIT-MetaBAT2-S01.1.fa\t12.4\t0.8",
+        {"platform": ["Illumina", "ONT", "PacBio", "hybrid"], "read_type": ["short", "long", "hybrid"]}),
+    DataType(
         "humann", "Functional profile (HUMAnN)", "HUMAnN 3/4 (humann_join_tables, humann_regroup_table)", "humann",
         "Pathway or gene-family abundance per sample. Stratified rows (per taxon) are skipped unless asked for.",
         dict(assay="metagenome", omic="DNA", feature_type="function", platform="Illumina", read_type="short", marker="shotgun"),
@@ -199,6 +211,8 @@ def detect(path: str) -> tuple[str | None, str]:
         return "bracken", "Bracken columns (taxonomy_lvl, *_num / new_est_reads)"
     if "relative abundance (%)" in low or (low.startswith("genome\t") and re.search(r"\t\S.* (mean|tpm|read count)", low)):
         return "mags", "CoverM genome columns (<sample> Relative Abundance (%))"
+    if re.search(r"/depths/bins/bin(_refined)?_depths_summary", path.replace(os.sep, "/")):
+        return "mag_depths", "nf-core/mag bin depth summary"
     if "lfq intensity" in low or ("protein ids" in low and "intensity" in low):
         return "maxquant", "MaxQuant proteinGroups columns"
     if "maxlfq intensity" in low:
@@ -234,7 +248,7 @@ def detect(path: str) -> tuple[str | None, str]:
 
 def suggest_name(dtype: str, existing: list[str]) -> str:
     base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa",
-            "mags": "mags", "humann": "mg_functions", "ko_table": "functions", "featurecounts": "mt_genes",
+            "mags": "mags", "mag_depths": "mags", "humann": "mg_functions", "ko_table": "functions", "featurecounts": "mt_genes",
             "salmon": "mt_genes", "maxquant": "proteins", "fragpipe": "proteins", "metabolites": "metabolites"}.get(dtype, "layer")
     name, k = base, 2
     while name in existing:

@@ -191,7 +191,8 @@ The **Guide** page in the app explains every word and every result; the same tex
 1. **Project.** Give it a name and a folder; everything is saved there.
 2. **Samples.** Upload the sample table (or type its path). Choose the ID column, the groups, the
    measured variables, and whether several samples come from the same subject, site, core or plot.
-3. **Layers.** Add one table at a time. OmiWeave recognises the common formats from the file itself and
+3. **Layers.** Point to a pipeline results folder (nf-core/ampliseq, taxprofiler, mag, Emu, HUMAnN) to
+   add all its layers at once, or add one table at a time. OmiWeave recognises the common formats from the file itself and
    fills in what the table is; check the data type, add the optional files and press **Check and add this
    layer**. It reads the file exactly as the final build will and tells you how many samples matched.
 4. **Settings.** Keep *Quick first look* on for a first pass. Optionally choose network settings and a
@@ -218,6 +219,7 @@ Everything the app does is also available in the terminal, for scripts, servers 
 ```bash
 omiweave demo gut_demo --which gut                                # or: --which sediment
 omiweave validate gut_demo/omiweave.yaml                           # check a project file
+omiweave scan path/to/pipeline/results -s samples.tsv -w my_project  # find layers, write a project file
 omiweave run gut_demo/omiweave.yaml -o gut_demo/results --offline  # all analyses + HTML report
 omiweave app gut_demo/results                                      # open the results in the app
 ```

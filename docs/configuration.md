@@ -63,7 +63,7 @@ or `--which sediment`) contain complete examples.
 
 | Key | Meaning |
 |---|---|
-| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `coverm`, `featurecounts`, `salmon`, `maxquant`, `fragpipe`, `humann` |
+| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `coverm`, `mag_depths` (nf-core/mag bin depths), `featurecounts`, `salmon`, `maxquant`, `fragpipe`, `humann` |
 | `table` | the table; `.gz` is read directly. `coverm` and `bracken` also accept a list or a glob of per-sample files |
 | `omic`, `assay`, `feature_type`, `platform`, `read_type` | layer descriptors; they decide which methods are valid (compositional → CLR/Aitchison; intensities → log2, missing ≠ 0; Chao1/ACE/Faith only on integer counts) |
 | `marker`, `target` | what the layer measures, e.g. `16S` / `Prokaryotes`, `ITS` / `Fungi`, `shotgun`. Layers with different amplicon markers or non-overlapping targets are not compared in `method_comparison` (D-016) |
