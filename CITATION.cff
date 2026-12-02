@@ -7,6 +7,11 @@ authors:
     given-names: Ioannis
     affiliation: "University of Patras"
 version: 0.1.0
+doi: 10.5281/zenodo.24741559
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24741559
+    description: "Zenodo archive of OmiWeave"
 date-released: 2026-12-02
 license: MIT
 repository-code: "https://github.com/YiannisGal/omiweave"

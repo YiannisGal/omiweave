@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from omiweave.app import pages, ui, wizard_page  # noqa: E402
 
-st.set_page_config(page_title="OmiWeave", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="OmiWeave", page_icon=ui.BRAND_MARK, layout="wide", initial_sidebar_state="expanded")
+st.logo(ui.BRAND_LOGO, icon_image=ui.BRAND_MARK, size="large")
 ui.inject_css()
 
 P = {

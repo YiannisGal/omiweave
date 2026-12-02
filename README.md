@@ -1,7 +1,13 @@
-# OmiWeave
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/omiweave-logo-dark.png">
+    <img src="docs/images/omiweave-logo.png" alt="OmiWeave" width="340">
+  </picture>
+</h1>
 
 **Explore and combine the omics data of a microbial community, in your browser.**
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24741559.svg)](https://doi.org/10.5281/zenodo.24741559)
 [![tests](https://github.com/YiannisGal/omiweave/actions/workflows/tests.yml/badge.svg)](https://github.com/YiannisGal/omiweave/actions/workflows/tests.yml)
 ![Python 3.10–3.13](https://img.shields.io/badge/python-3.10–3.13-blue)
 ![Linux | Windows | macOS](https://img.shields.io/badge/os-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)
@@ -291,8 +297,12 @@ issue on GitHub with the error message and `omiweave --version`.
 
 ## How to cite
 
-There is no paper yet. Please cite the software (see [CITATION.cff](CITATION.cff); GitHub's *Cite this
-repository* button gives the formatted reference) with the version you used (`omiweave --version`).
+There is no paper yet. Please cite the software with the version you used (`omiweave --version`):
+
+> Galiatsatos I. OmiWeave: exploration and integration of microbial multi-omics data. Zenodo.
+> doi:[10.5281/zenodo.24741559](https://doi.org/10.5281/zenodo.24741559)
+
+[CITATION.cff](CITATION.cff) has the details; GitHub's *Cite this repository* button formats them.
 
 OmiWeave builds on the analysis design of MetaXplore; please also cite: Bel Mokhtar N, Asimakis E,
 Galiatsatos I, Maurady A, Stathopoulou P, Tsiamis G (2024) Development of MetaXplore: an interactive tool
@@ -300,5 +310,6 @@ for targeted metagenomic analysis. *Curr. Issues Mol. Biol.* 46:4803–4814. doi
 
 ## License
 
-MIT (see [LICENSE](LICENSE)). Fonts: IBM Plex Sans and Spectral (SIL Open Font License), bundled so the
+MIT (see [LICENSE](LICENSE)). The OmiWeave mark (three data layers woven by two threads) is in
+`src/omiweave/app/static/brand/`. Fonts: IBM Plex Sans and Spectral (SIL Open Font License), bundled so the
 app works offline.

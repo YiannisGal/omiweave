@@ -12,6 +12,17 @@ from . import __version__
 from .model import layer_info, settings
 
 
+def _mark_svg() -> str:
+    """The OmiWeave mark, inlined so the report stays one self-contained file."""
+    from markupsafe import Markup
+    path = os.path.join(os.path.dirname(__file__), "app", "static", "brand", "omiweave-mark.svg")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return Markup(fh.read())
+    except OSError:
+        return Markup("")
+
+
 def build_report(mdata, outdir: str, path: str | None = None, offline: bool = False) -> str:
     with open(os.path.join(outdir, "results_index.json"), encoding="utf-8") as fh:
         index = json.load(fh)
@@ -54,7 +65,8 @@ def build_report(mdata, outdir: str, path: str | None = None, offline: bool = Fa
         project=st["project"], generated=datetime.date.today().isoformat(), version=__version__, sections=sections,
         layers=layers, n_samples=mdata.n_obs, skipped=skipped,
         counts={st: sum(e["status"] == st for e in index) for st in ["ok", "skipped", "failed"]}, groups=st["groups"], env=st["environment"], plotly_js=js,
-        build_log=list(mdata.uns.get("omiweave", {}).get("build_log", [])), outdir=os.path.abspath(outdir))
+        build_log=list(mdata.uns.get("omiweave", {}).get("build_log", [])), outdir=os.path.abspath(outdir),
+        mark=_mark_svg())
     path = path or os.path.join(outdir, "omiweave_report.html")
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(html)

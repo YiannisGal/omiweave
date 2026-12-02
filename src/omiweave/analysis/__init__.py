@@ -51,6 +51,27 @@ def bh(pvals) -> list[float]:
     return out.tolist()
 
 
+def informative_blocks(groups, blocks):
+    """Boolean mask of the samples whose block holds two or more group levels."""
+    import numpy as np
+    g = np.asarray(groups).astype(str)
+    b = np.asarray(blocks).astype(str)
+    keep = np.zeros(len(g), bool)
+    for blk in np.unique(b):
+        m = b == blk
+        if np.unique(g[m]).size >= 2:
+            keep |= m
+    return keep
+
+
+def permutations_for(n_tests: int, permutations: int, alpha: float = 0.05, cap: int = 49999) -> int:
+    """Permutations needed so that one test at the smallest possible p can pass BH at alpha among
+    n_tests (p_min * n_tests <= alpha / 2), never fewer than asked (ST-016 G1)."""
+    import math
+    need = math.ceil(2 * n_tests / alpha) - 1
+    return int(min(max(permutations, need), cap))
+
+
 def within_block_test(X, groups, blocks, permutations: int = 999, seed: int = 42) -> dict:
     """Test a group that changes within blocks (e.g. visit or treatment period within each
     subject) for every column of X (D-031).
@@ -67,11 +88,7 @@ def within_block_test(X, groups, blocks, permutations: int = 999, seed: int = 42
     X = np.asarray(X, dtype=float)
     g = np.asarray(groups).astype(str)
     b = np.asarray(blocks).astype(str)
-    keep = np.zeros(len(g), bool)
-    for blk in np.unique(b):
-        m = b == blk
-        if np.unique(g[m]).size >= 2:
-            keep |= m
+    keep = informative_blocks(g, b)
     X, g, b = X[keep], g[keep], b[keep]
     levels = sorted(np.unique(g))
     n, k = len(g), len(levels)

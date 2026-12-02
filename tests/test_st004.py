@@ -986,3 +986,19 @@ def test_within_block_test_power_and_error_rate():
     # blocks sampled in one group only carry no information
     one = within_block_test(X[:3], groups[:3], blocks[:3], permutations=99)
     assert one["n_blocks"] == 1 and one["n_samples"] == 2
+
+
+def test_within_differential_seed_stable_and_no_absent_features(gut_project):
+    """ST-016 G1/G2: enough permutations for the number of features (same significant set for
+    different seeds); features absent from the tested samples are not reported."""
+    from omiweave.analysis.composition import differential
+    import mudata as md
+    a = differential(gut_project, "amp16s", "visit", method="clr", strata="subject", permutations=99, seed=1)
+    b = differential(gut_project, "amp16s", "visit", method="clr", strata="subject", permutations=99, seed=2)
+    n = len(a.tables["within_block"])
+    assert a.params["permutations_used"] >= 2 * n / 0.05 - 1
+    sa = set(a.tables["within_block"].query("q_bh < 0.05")["feature"])
+    sb = set(b.tables["within_block"].query("q_bh < 0.05")["feature"])
+    assert sa == sb
+    t = a.tables["within_block"]
+    assert (t[[c for c in t.columns if c.startswith("mean_")]].sum(axis=1) > 0).all()

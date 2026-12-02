@@ -39,7 +39,7 @@ omiweave = "omiweave.cli:app"
 where = ["src"]
 
 [tool.setuptools.package-data]
-omiweave = ["templates/*.j2", "app/*.py", "app/static/fonts/*", "app/*.md"]
+omiweave = ["templates/*.j2", "app/*.py", "app/static/fonts/*", "app/static/brand/*", "app/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

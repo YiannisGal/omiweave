@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="100%" height="100%" role="img" aria-label="OmiWeave">
+  <rect x="6.0" y="12.0" width="12.4" height="10.0" rx="2.5" fill="#9DBDB7"/>
+  <rect x="29.6" y="12.0" width="28.4" height="10.0" rx="2.5" fill="#9DBDB7"/>
+  <rect x="6.0" y="27.0" width="28.4" height="10.0" rx="2.5" fill="#5E8F8B"/>
+  <rect x="45.6" y="27.0" width="12.4" height="10.0" rx="2.5" fill="#5E8F8B"/>
+  <rect x="6.0" y="42.0" width="12.4" height="10.0" rx="2.5" fill="#7D6E5E"/>
+  <rect x="29.6" y="42.0" width="28.4" height="10.0" rx="2.5" fill="#7D6E5E"/>
+  <rect x="20.0" y="5.0" width="8.0" height="20.4" rx="2.5" fill="#C79A1E"/>
+  <rect x="20.0" y="38.6" width="8.0" height="20.4" rx="2.5" fill="#C79A1E"/>
+  <rect x="36.0" y="5.0" width="8.0" height="5.4" rx="2.5" fill="#1D6A6E"/>
+  <rect x="36.0" y="23.6" width="8.0" height="16.8" rx="0" fill="#1D6A6E"/>
+  <rect x="36.0" y="53.6" width="8.0" height="5.4" rx="2.5" fill="#1D6A6E"/>
+</svg>

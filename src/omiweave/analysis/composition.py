@@ -111,23 +111,31 @@ def composition(mdata, layer: str, rank: str | None = "genus", top_n: int = 15, 
 
 
 # -------------------------------------------------------- differential abundance
-def _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res):
+def _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res,
+                         min_prevalence=0.1):
     """Differential abundance for a group that changes within blocks (D-031): per feature, a
-    permutation test within blocks on block-centred values; pairwise the same on two levels."""
-    from . import within_block_test
+    permutation test within blocks on block-centred values; pairwise the same on two levels.
+    Only the samples of blocks with two or more levels are used, and features are filtered by
+    prevalence again on those samples (ST-016 G2); group means are of those samples (G3)."""
+    from . import informative_blocks, permutations_for, within_block_test
+    inf = informative_blocks(g.loc[df.index].to_numpy(), blocks.loc[df.index].to_numpy())
+    if not inf.any():
+        raise Skip(f"no {strata} has samples in two or more {group} groups")
+    df = df.loc[inf]
+    df = df.loc[:, (df > 0).mean() >= max(min_prevalence, 1e-12)]
     rel = relative(df)
     data = clr(df) if method == "clr" else rel
     keep = data.columns[data.nunique() > 1]
     data, gv, bv = data[keep], g.loc[data.index], blocks.loc[data.index]
-    out = within_block_test(data.to_numpy(), gv.to_numpy(), bv.to_numpy(), permutations, seed)
-    if out["n_blocks"] == 0:
-        raise Skip(f"no {strata} has samples in two or more {group} groups")
+    n_perm = permutations_for(len(keep), permutations, alpha)
+    out = within_block_test(data.to_numpy(), gv.to_numpy(), bv.to_numpy(), n_perm, seed)
+    res.params["permutations_used"] = n_perm
     mu = out["means"]
     tab = pd.DataFrame({"feature": keep, "pseudo_F": out["F"], "p": out["p"],
                         "enriched_in": [str(mu[j].idxmax()) for j in range(len(keep))]})
     for lv in out["levels"]:
         tab[f"within_{strata}_difference_{lv}"] = mu.loc[lv].to_numpy()
-        tab[f"mean_{lv}"] = rel.loc[gv.index[gv == lv], keep].mean().to_numpy()
+        tab[f"mean_{lv}"] = rel.loc[gv.index[gv == lv], keep].mean().to_numpy()   # tested samples only
     tab = tab.dropna(subset=["p"])
     tab["q_bh"] = bh(tab["p"])
     tab = tab.sort_values("p")
@@ -138,7 +146,8 @@ def _differential_within(df, g, blocks, levels, group, strata, method, rank, alp
         if not sig:
             break
         m = gv.isin([a, b])
-        po = within_block_test(data.loc[m, sig].to_numpy(), gv[m].to_numpy(), bv[m].to_numpy(), permutations, seed)
+        po = within_block_test(data.loc[m, sig].to_numpy(), gv[m].to_numpy(), bv[m].to_numpy(),
+                               permutations_for(len(sig), permutations, alpha), seed)
         if po["n_blocks"] == 0:
             continue
         for j, f in enumerate(sig):
@@ -158,8 +167,10 @@ def _differential_within(df, g, blocks, levels, group, strata, method, rank, alp
     res.caveats.append(f"Each {strata} is compared with itself: differences between {strata}s do not enter, and {strata}s "
                        f"sampled in only one {group} group are not used. 'within_{strata}_difference_<group>' is the mean "
                        f"deviation of that group from the {strata}'s own average.")
-    res.caveats.append(f"The smallest possible p-value is 1/({permutations}+1); with few {strata}s the number of distinct "
-                       f"permutations may be smaller.")
+    res.caveats.append(f"{n_perm} permutations (raised from {permutations} when needed so that the smallest possible "
+                       f"p-value can pass the correction for {len(keep)} tests); with few {strata}s the number of distinct "
+                       f"permutations may be smaller. Features are those present in ≥ {min_prevalence:.0%} of the tested "
+                       f"samples; group means are of the tested samples.")
     return res
 
 
@@ -178,7 +189,8 @@ def differential(mdata, layer: str, group: str, rank: str | None = "genus", meth
         res.caveats.append(c)
     df, g, blocks = _per_block(mdata, df, g, group, strata, res)
     if blocks is not None and method != "ancombc":
-        return _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res)
+        return _differential_within(df, g, blocks, levels, group, strata, method, rank, alpha, permutations, seed, res,
+                                    min_prevalence)
     if blocks is not None:
         res.caveats.append(f"'{group}' varies within {strata}; ANCOM-BC treats repeated samples as independent, so "
                            f"p-values are too small. Use the kruskal or clr method, which test within {strata}.")

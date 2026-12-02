@@ -7,10 +7,15 @@ use the same values.
 """
 from __future__ import annotations
 
+import os
 import html
 
 import pandas as pd
 import streamlit as st
+
+_BRAND = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "brand")
+BRAND_MARK = os.path.join(_BRAND, "omiweave-mark.png")    # three layers woven by two threads
+BRAND_LOGO = os.path.join(_BRAND, "omiweave-logo.png")
 
 PAPER = "#F2F5F3"      # porewater: page background
 PANEL = "#E4EAE6"      # slightly darker panels, sidebar

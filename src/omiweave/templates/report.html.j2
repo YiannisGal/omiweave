@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>OmiWeave report: {{ project }}</title>
+<link rel="icon" href="data:image/svg+xml,{{ mark | urlencode }}">
 {{ plotly_js | safe }}
 <style>
   :root { --ink:#1f2a33; --muted:#5f6b75; --line:#e3e6e8; --accent:#3B6E8F; --warn:#9a6a1c; --bad:#a3364b; }
@@ -25,7 +26,7 @@
 </head>
 <body>
 <nav>
-  <h1>OmiWeave</h1>
+  <h1 style="display:flex;align-items:center;gap:.4em"><span style="width:1.3em;height:1.3em;display:inline-flex">{{ mark }}</span>OmiWeave</h1>
   <div class="proj">{{ project }} · {{ generated }}</div>
   <a href="#overview">Overview</a>
   {% for sec, items in sections %}
