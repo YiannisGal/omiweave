@@ -108,13 +108,22 @@ def read_feature_table(table: str, taxonomy: str | None = None, kind: str = "cou
     split_feature_id: separator between ID and description in the ID column
     (e.g. ': ' for 'K00003: homoserine dehydrogenase'); drop_features: IDs to remove
     (e.g. [UNGROUPED, UNMAPPED])."""
+    # QIIME 2 / biom exports start with '# Constructed from biom file' above the '#OTU ID' header
+    # (ST-018 G1): the header is the last of the leading '#' lines
+    with _open_text(table) as fh:
+        lead = []
+        for ln in fh:
+            if not ln.startswith("#"):
+                break
+            lead.append(ln)
+    skip = max(len(lead) - 1, 0)
     usecols = None
     if keep_samples is not None:
-        head = _read_table(table, comment=None, nrows=5)
+        head = _read_table(table, comment=None, nrows=5, skiprows=skip)
         numeric = set(_numeric_columns(head, exclude=set())) - {head.columns[0]}
         keep = set(map(str, keep_samples))
         usecols = [c for c in head.columns if c not in numeric or str(c) in keep]
-    df = _read_table(table, comment=None, usecols=usecols)
+    df = _read_table(table, comment=None, usecols=usecols, skiprows=skip)
     if df.columns[0].startswith("#"):
         df = df.rename(columns={df.columns[0]: df.columns[0].lstrip("# ")})
     fcol = feature_column or df.columns[0]
@@ -226,6 +235,8 @@ def read_metaphlan(table: str, level: str = "species", keep_samples=None, **_) -
     first = text.split("\t", 1)[0].strip()
     df = pd.read_csv(io.StringIO(text + "".join(body)), sep="\t", usecols=_column_filter(first, keep_samples))
     del body
+    if df.empty:
+        raise ValueError(f"{table}: no rows at level {level} (e.g. all reads UNCLASSIFIED); nothing to analyse")
     cc = df.columns[0]
     last = df[cc].astype(str).str.split("|").str[-1]
     df = df[last.str.startswith(f"{letter}__")]
@@ -249,9 +260,22 @@ def genome_key(name) -> str:
     return _GENOME_EXT.sub("", str(name).strip())
 
 
-def _annotate_genomes(values: pd.DataFrame, checkm2, gtdbtk, notes: list[str]) -> pd.DataFrame:
+def _annotate_genomes(values: pd.DataFrame, checkm2, gtdbtk, notes: list[str], busco=None) -> pd.DataFrame:
     var = pd.DataFrame(index=values.index)
     keys = pd.Index([genome_key(g) for g in values.index])
+    if busco:
+        # nf-core/mag's default bin QC (ST-018 G13): BUSCO percentages; no contamination estimate
+        b = _concat_annotation(busco, "Input_file")
+        b.index = [genome_key(i) for i in b.index]
+        b = b[~b.index.duplicated()]
+        for col in ["Complete", "Single", "Duplicated", "Fragmented", "Missing"]:
+            if col in b.columns:
+                var[f"BUSCO_{col}"] = pd.to_numeric(b.reindex(keys)[col].astype(str).str.rstrip("%"),
+                                                    errors="coerce").to_numpy()
+        if "Dataset" in b.columns:
+            var["BUSCO_dataset"] = b.reindex(keys)["Dataset"].to_numpy()
+        notes.append("Bin quality from BUSCO (complete/duplicated single-copy genes); BUSCO gives no contamination "
+                     "estimate comparable to CheckM2.")
     if checkm2:
         q = _concat_annotation(checkm2, "Name")
         q.index = [genome_key(i) for i in q.index]
@@ -274,7 +298,11 @@ def _annotate_genomes(values: pd.DataFrame, checkm2, gtdbtk, notes: list[str]) -
     return var
 
 
-def read_mag_depths(table, checkm2=None, gtdbtk=None, keep_samples=None, **_) -> Imported:
+_PSEUDO_BIN = re.compile(r"(\.|_)(unbinned|noclass|lowDepth|tooShort)(\.|_|$)", re.I)
+
+
+def read_mag_depths(table, checkm2=None, gtdbtk=None, busco=None, keep_samples=None, keep_unbinned: bool = False,
+                    **_) -> Imported:
     """Per-sample depth of each bin, e.g. nf-core/mag `GenomeBinning/depths/bins/bin_depths_summary.tsv`
     (first column the bin, then one column per sample, optionally named 'Depth <sample>').
     Depth is coverage, not a read share: profiles are relative to the summed depth of the bins
@@ -292,7 +320,15 @@ def read_mag_depths(table, checkm2=None, gtdbtk=None, keep_samples=None, **_) ->
     values = df[cols].astype(float).fillna(0)
     notes = ["MAG depths (median coverage per bin): profiles are shares of the summed bin depth per sample, "
              "not of the reads; unbinned reads are not counted."]
-    var = _annotate_genomes(values, checkm2, gtdbtk, notes)
+    pseudo = [g for g in values.index if _PSEUDO_BIN.search(str(g))]
+    if pseudo and not keep_unbinned:
+        values = values.drop(index=pseudo)
+        notes.append(f"{len(pseudo)} unbinned/noclass contig sets removed (not genomes; keep with keep_unbinned: true).")
+    sets = {m.group(1) for g in values.index if (m := re.match(r"^([A-Za-z0-9]+-[A-Za-z0-9]+)-", str(g)))}
+    if len(sets) > 1:
+        notes.append(f"{len(sets)} assembler-binner combinations in one table ({', '.join(sorted(sets))}): the same genome "
+                     f"can appear once per combination. Use dereplicated or refined bins (DAS Tool) for profiles.")
+    var = _annotate_genomes(values, checkm2, gtdbtk, notes, busco)
     return Imported(values, var, "coverage", notes)
 
 

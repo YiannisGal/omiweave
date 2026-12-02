@@ -100,6 +100,7 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
         dict(assay="mag", omic="DNA", feature_type="genome", platform="Illumina", read_type="short", marker="shotgun"),
         (FileSlot(_TABLE, "bin_depths_summary.tsv (or bin_refined_depths_summary.tsv)", True),
          FileSlot("checkm2", "CheckM2 summary (checkm2_summary.tsv)", False),
+         FileSlot("busco", "BUSCO summary (busco_summary.tsv; nf-core/mag default)", False),
          FileSlot("gtdbtk", "GTDB-Tk summary (gtdbtk_summary.tsv)", False, multiple=True),
          FileSlot("genome_functions", "Genome functions (DRAM annotations.tsv or a KO × genome table)", False)),
         "bin\tS01\tS02\nMEGAHIT-MetaBAT2-S01.1.fa\t12.4\t0.8",

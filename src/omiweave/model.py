@@ -84,7 +84,21 @@ def _read_sample_table(path: str, id: str | None = None, where: dict | None = No
     return df
 
 
+def _strip_suffix(name: str, suffixes) -> str:
+    for suf in suffixes or []:
+        if suf and str(name).endswith(suf):
+            return str(name)[: -len(suf)]
+    return str(name)
+
+
 def _apply_sample_map(values: pd.DataFrame, lay: LayerConfig, report: list[str]) -> pd.DataFrame:
+    suffixes = lay.options.get("sample_suffix")
+    if suffixes:
+        suffixes = [suffixes] if isinstance(suffixes, str) else list(suffixes)
+        new = [_strip_suffix(c, suffixes) for c in values.columns]
+        n = sum(a != b for a, b in zip(values.columns, new))
+        values = values.set_axis(new, axis=1)
+        report.append(f"{lay.name}: removed the suffix {', '.join(map(repr, suffixes))} from {n} sample name(s)")
     if lay.sample_map:
         m = pd.read_csv(lay.sample_map, sep=None, engine="python", dtype=str)
         mapping = dict(zip(m.iloc[:, 0], m.iloc[:, 1]))
@@ -102,6 +116,9 @@ def _names_in_file(sample_ids: pd.Index, lay: LayerConfig) -> set[str]:
     """Sample names as they appear in the layer's file for the samples of the sample table
     (the IDs themselves plus sample_map names that map to them)."""
     keep = set(map(str, sample_ids))
+    suffixes = lay.options.get("sample_suffix")
+    if suffixes:
+        keep |= {k + s for k in list(keep) for s in ([suffixes] if isinstance(suffixes, str) else suffixes)}
     if lay.sample_map:
         m = pd.read_csv(lay.sample_map, sep=None, engine="python", dtype=str)
         keep |= {a for a, b in zip(m.iloc[:, 0], m.iloc[:, 1]) if b in keep}

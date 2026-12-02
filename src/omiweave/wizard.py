@@ -106,7 +106,7 @@ def make_config(project: str, samples: str, id_col: str | None, groups: list[str
     for name, spec in layers.items():
         spec = dict(spec)
         for k in ["table", "taxonomy", "tree", "sample_map", "feature_annotation", "checkm2", "gtdbtk",
-                  "genome_functions", "feature_map"]:
+                  "genome_functions", "feature_map", "busco"]:
             if spec.get(k):
                 spec[k] = rel(spec[k])
         lay[name] = spec

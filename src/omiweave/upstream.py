@@ -7,10 +7,13 @@ reads only file names and the first lines of candidate tables; nothing is comput
 Layouts (from the pipelines' output documentation):
 - nf-core/ampliseq: qiime2/abundance_tables/feature-table.tsv + qiime2/taxonomy/taxonomy.tsv +
   qiime2/phylogenetic_tree/tree.nwk, or dada2/ASV_table.tsv + dada2/ASV_tax.<db>.tsv
-- nf-core/taxprofiler: bracken/<db>/bracken_<db>_combined_reports.txt,
-  metaphlan/metaphlan_<db>_combined_reports.txt
+- nf-core/taxprofiler: bracken/bracken_<db>_combined_reports.txt (2.0: directly under bracken/;
+  older: bracken/<db>/), metaphlan/metaphlan_<db>_combined_reports.txt; sample columns carry
+  '_<db>.bracken.tsv' / '_<db>.metaphlan', removed via the layer option sample_suffix (ST-018 G2/G3)
 - nf-core/mag: GenomeBinning/depths/bins/bin_depths_summary.tsv (or bin_refined_depths_summary.tsv),
-  GenomeBinning/QC/checkm2_summary.tsv, Taxonomy/GTDB-Tk/gtdbtk_summary.tsv
+  GenomeBinning/QC/checkm2_summary.tsv (with --run_checkm2) or busco_summary.tsv (default in 5.x),
+  Taxonomy/GTDB-Tk/gtdbtk_summary.tsv
+Checked on nf-core/ampliseq 3.1.0, taxprofiler 2.0.1 and mag 5.5.0 test output (ST-018).
 - Emu / ont16s / epi2me wf-16s: emu-combined-<rank>-counts.tsv
 - HUMAnN: joined *pathabundance* / *genefamilies* tables
 - anything else: format detection on every table (catalog.detect)
@@ -61,8 +64,11 @@ def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_").lower() or "layer"
 
 
-def scan(folder: str) -> tuple[list[Found], list[str]]:
-    """Layers found under `folder` and notes on what was seen but not used."""
+def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list[str]]:
+    """Layers found under `folder` and notes on what was seen but not used.
+    detect_all: also run format detection on the other tables. Default: only when no pipeline
+    rule matched; inside a pipeline's folder the other tables are intermediate files, per-sample
+    copies or annotations (ST-018 G4-G12), so they are counted in a note instead."""
     folder = os.path.abspath(os.path.expanduser(folder))
     if not os.path.isdir(folder):
         raise FileNotFoundError(folder)
@@ -91,30 +97,38 @@ def scan(folder: str) -> tuple[list[Found], list[str]]:
                       (f"{len(taxa)} DADA2 taxonomy tables; using {os.path.basename(taxa[0])}." if len(taxa) > 1 else
                        "") + " Check marker and target."))
     # ---- nf-core/taxprofiler
-    for p in _all(folder, "**/bracken/*/bracken_*_combined_reports.txt"):
+    brk = sorted(set(_all(folder, "**/bracken/bracken_*_combined_reports.txt") +
+                     _all(folder, "**/bracken/*/bracken_*_combined_reports.txt")))
+    for p in brk:
         db = re.sub(r"^bracken_|_combined_reports\.txt$", "", os.path.basename(p))
         add(Found("nf-core/taxprofiler (Bracken)", "bracken", _slug(f"bracken_{db}"), {"table": p},
-                  f"database {db}"))
+                  f"database {db}", options={"sample_suffix": [f"_{db}.bracken.tsv", f"_{db}.bracken", f"_{db}"]}))
     for p in _all(folder, "**/metaphlan/metaphlan_*_combined_reports.txt"):
         db = re.sub(r"^metaphlan_|_combined_reports\.txt$", "", os.path.basename(p))
         add(Found("nf-core/taxprofiler (MetaPhlAn)", "metaphlan", _slug(f"metaphlan_{db}"), {"table": p},
-                  f"database {db}"))
+                  f"database {db}", options={"sample_suffix": [f"_{db}.metaphlan", f"_{db}"]}))
     if _all(folder, "**/kraken2/*_combined_reports.txt"):
         notes.append("Kraken2 combined reports found; use the Bracken tables (abundance-corrected) instead.")
     # ---- nf-core/mag
     depths = _one(folder, "**/GenomeBinning/depths/bins/bin_refined_depths_summary.tsv",
                   "**/GenomeBinning/depths/bins/bin_depths_summary.tsv")
     if depths:
-        add(Found("nf-core/mag", "mag_depths", "mags",
-                  {"table": depths, "checkm2": _one(folder, "**/GenomeBinning/QC/checkm2_summary.tsv"),
-                   "gtdbtk": _one(folder, "**/Taxonomy/GTDB-Tk/gtdbtk_summary.tsv")},
-                  "bin depths (median coverage) from nf-core/mag; with CoverM output, prefer the 'MAGs with CoverM' type."))
+        checkm2 = _one(folder, "**/GenomeBinning/QC/checkm2_summary.tsv")
+        busco = None if checkm2 else _one(folder, "**/GenomeBinning/QC/busco_summary.tsv")
+        files = {"table": depths, "checkm2": checkm2, "gtdbtk": _one(folder, "**/Taxonomy/GTDB-Tk/gtdbtk_summary.tsv")}
+        if busco:
+            files["busco"] = busco
+        add(Found("nf-core/mag", "mag_depths", "mags", files,
+                  "bin depths (median coverage) from nf-core/mag" + ("; quality from BUSCO (run with --run_checkm2 for "
+                                                                      "contamination estimates)" if busco else "")))
     # ---- Emu (ont16s, epi2me wf-16s)
     emu = _all(folder, "**/emu-combined-*-counts.tsv")
     if emu:
         pick = next((p for p in emu if "-genus-" in p), emu[0])
         add(Found("Emu (ont16s / wf-16s)", "emu", "amplicon_ont", {"table": pick},
                   f"{len(emu)} Emu tables; using {os.path.basename(pick)} (genus rank)." if len(emu) > 1 else ""))
+        # the other combined ranks and the per-sample tables are the same data (ST-018 G4)
+        used.update(_all(folder, "**/emu-combined-*.tsv") + _all(folder, "**/*_rel-abundance.tsv"))
     # ---- HUMAnN joined tables
     for kind in ["pathabundance", "genefamilies"]:
         for p in _all(folder, f"**/*{kind}*"):
@@ -125,6 +139,14 @@ def scan(folder: str) -> tuple[list[Found], list[str]]:
     # ---- everything else: format detection
     files = [p for p in glob.glob(os.path.join(folder, "**", "*"), recursive=True)
              if os.path.isfile(p) and p.endswith(TABLE_EXT)]
+    if detect_all is None:
+        detect_all = not found
+    if not detect_all:
+        rest = [p for p in files if p not in used]
+        if rest:
+            notes.append(f"{len(rest)} other tables in the folder were not added (intermediate files, per-sample copies "
+                         f"and annotations of the pipeline); to check them all, scan with --detect-all.")
+        return found, notes
     if len(files) > MAX_FILES:
         notes.append(f"{len(files)} tables under the folder; only the first {MAX_FILES} were checked.")
         files = files[:MAX_FILES]
@@ -133,7 +155,7 @@ def scan(folder: str) -> tuple[list[Found], list[str]]:
         if p in used:
             continue
         dtype, why = detect(p)
-        if dtype is None or dtype in {"amplicon_table"} and "taxonomy" in p.lower():
+        if dtype is None or "taxonomy" in p.lower() or os.path.basename(p).startswith(("ASV_tax", "bat_summary")):
             continue
         base = _slug(os.path.splitext(os.path.basename(p).replace(".gz", ""))[0])[:30]
         name, k = base, 2

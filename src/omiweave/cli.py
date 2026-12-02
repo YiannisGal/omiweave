@@ -56,12 +56,14 @@ def demo(outdir: str = typer.Argument("omiweave_demo"),
 def scan(folder: str = typer.Argument(..., help="results folder of an upstream pipeline (nf-core/ampliseq, "
                                                   "taxprofiler, mag, Emu, HUMAnN, or any folder of tables)"),
          samples: str = typer.Option(None, "--samples", "-s", help="sample table; with --write, a project file is written"),
-         write: str = typer.Option(None, "--write", "-w", help="folder to write the project file omiweave.yaml into")):
+         write: str = typer.Option(None, "--write", "-w", help="folder to write the project file omiweave.yaml into"),
+         detect_all: bool = typer.Option(False, "--detect-all", help="also add every other table recognised by its "
+                                                                     "content (off inside a pipeline's results)")):
     """List the layers OmiWeave finds in a pipeline results folder (and optionally write a project file)."""
     from .upstream import platform_hints, sample_table
     from .upstream import scan as do_scan
     from .wizard import layer_entry, make_config, save_config
-    found, notes = do_scan(folder)
+    found, notes = do_scan(folder, detect_all=True if detect_all else None)
     notes += platform_hints(folder, found)
     if not found:
         typer.echo("No layers found.")
@@ -80,8 +82,15 @@ def scan(folder: str = typer.Argument(..., help="results folder of an upstream p
         table.to_csv(samples, sep="\t", index=False)
         typer.echo(f"sample table from {source}: {samples} ({len(table)} samples; add your groups and measurements)")
     if write:
+        from .wizard import column_roles, guess_id_column, read_table_preview
         layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
-        cfg = make_config(os.path.basename(os.path.abspath(folder)) or "project", samples, None, [], [], layers,
+        st = read_table_preview(samples)
+        idc = guess_id_column(st)
+        roles = column_roles(st, idc)            # ST-018 G20: groups and variables from the sample table
+        root = os.path.abspath(folder)
+        name = os.path.basename(os.path.dirname(root)) if os.path.basename(root) in {"results", "output", "outdir"} \
+            else os.path.basename(root)
+        cfg = make_config(name or "project", samples, idc, roles["groups"], roles["numeric"], layers,
                           {"permutations": 199}, base=write)
         path = save_config(cfg, write)
         typer.echo(f"project file: {path}\nEdit groups, environment and marker/target, then: omiweave validate {path}")

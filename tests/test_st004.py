@@ -1100,3 +1100,92 @@ def test_scan_writes_project_from_run_info(tmp_path):
         {"input": str(tmp_path / "samplesheet.csv")}), encoding="utf-8")
     t2, source = sample_table(str(res))
     assert source.endswith("samplesheet.csv") and list(t2.columns) == ["sample_id", "run"]
+
+
+def test_scan_real_nfcore_layouts_st018(tmp_path):
+    """ST-018: shapes of real nf-core output (ampliseq 3.1.0, taxprofiler 2.0.1, mag 5.5.0 test
+    profiles): biom comment line, Bracken directly under bracken/, sample suffixes '_<db>.bracken.tsv'
+    and '_<db>.metaphlan', BUSCO instead of CheckM2, unbinned pseudo-bins, intermediate tables not
+    added; the project written by `scan -w` builds without edits."""
+    from typer.testing import CliRunner
+    from omiweave.cli import app
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    S = ["2611", "2612", "2613", "2614"]
+    rng = np.random.default_rng(0)
+    # ampliseq
+    (res / "qiime2/abundance_tables").mkdir(parents=True)
+    (res / "qiime2/taxonomy").mkdir(parents=True)
+    (res / "dada2").mkdir()
+    (res / "barrnap").mkdir()
+    asv = [f"{i:032x}" for i in range(1, 9)]
+    counts = rng.integers(0, 40, (8, 4))
+    with open(res / "qiime2/abundance_tables/feature-table.tsv", "w", encoding="utf-8") as fh:
+        fh.write("# Constructed from biom file\n#OTU ID\t" + "\t".join(S) + "\n")
+        for a, row in zip(asv, counts):
+            fh.write(a + "\t" + "\t".join(f"{x:.1f}" for x in row) + "\n")
+    pd.DataFrame({"Feature ID": asv, "Taxon": ["d__Bacteria; p__Bacillota; c__Bacilli; o__Bacillales; f__Bacillaceae; g__Bacillus"] * 8,
+                  "Confidence": 0.9}).to_csv(res / "qiime2/taxonomy/taxonomy.tsv", sep="\t", index=False)
+    pd.DataFrame(counts, index=pd.Index(asv, name="ASV_ID"), columns=S).to_csv(res / "dada2/ASV_table.tsv", sep="\t")
+    pd.DataFrame({"ASV_ID": asv, "mito_eval": 1, "euk_eval": 1, "arc_eval": 1e-30, "bac_eval": 1e-60, "result": "bac"}) \
+        .to_csv(res / "barrnap/result.tsv", sep="\t", index=False)
+    # taxprofiler 2.0
+    (res / "bracken/db1").mkdir(parents=True)
+    b = pd.DataFrame({"name": ["Homo sapiens", "Saccharomyces cerevisiae", "Escherichia coli"], "taxonomy_id": [9606, 4932, 562],
+                      "taxonomy_lvl": "S"})
+    for s in S:
+        n = rng.integers(1, 300, 3)
+        b[f"{s}_db1.bracken.tsv_num"] = n
+        b[f"{s}_db1.bracken.tsv_frac"] = (n / n.sum()).round(5)
+    b.to_csv(res / "bracken/bracken_db1_combined_reports.txt", sep="\t", index=False)
+    b.iloc[:, :4].to_csv(res / "bracken/db1/2611_db1.bracken.tsv", sep="\t", index=False)     # per-sample copy
+    (res / "metaphlan").mkdir()
+    with open(res / "metaphlan/metaphlan_metaphlan4_combined_reports.txt", "w", encoding="utf-8") as fh:
+        fh.write("#mpa_vJan21_TOY_CHOCOPhlAnSGB_202103\nclade_name\t" + "\t".join(f"{s}_metaphlan4.metaphlan" for s in S) + "\n")
+        fh.write("k__Bacteria\t" + "\t".join(["100.0"] * 4) + "\n")
+        fh.write("k__Bacteria|p__Firmicutes|c__Bacilli|o__Bacillales|f__Bacillaceae|g__Bacillus|s__Bacillus_subtilis\t"
+                 + "\t".join(["60.0"] * 4) + "\n")
+        fh.write("k__Bacteria|p__Proteobacteria|c__Gammaproteobacteria|o__Enterobacterales|f__Enterobacteriaceae|g__Escherichia|s__Escherichia_coli\t"
+                 + "\t".join(["40.0"] * 4) + "\n")
+    # mag 5.5 (BUSCO default, unbinned pseudo-bins, CAT annotation)
+    (res / "GenomeBinning/depths/bins").mkdir(parents=True)
+    (res / "GenomeBinning/QC").mkdir(parents=True)
+    (res / "Taxonomy/GTDB-Tk").mkdir(parents=True)
+    (res / "Taxonomy/CAT").mkdir(parents=True)
+    bins = ["MEGAHIT-MetaBAT2-pool.1.fa", "MEGAHIT-MetaBAT2-pool.2.fa", "SPAdes-MaxBin2-pool.001.fa",
+            "MEGAHIT-MetaBAT2-pool.unbinned.1.fa", "SPAdes-MaxBin2-pool.noclass.1.fa"]
+    pd.DataFrame(rng.gamma(2, 3, (5, 4)).round(2), index=pd.Index(bins, name="bin"), columns=S) \
+        .to_csv(res / "GenomeBinning/depths/bins/bin_depths_summary.tsv", sep="\t")
+    pd.DataFrame({"Input_file": bins, "Dataset": "bacteria_odb10", "Complete": [91.2, 80.0, 55.5, 10.0, 5.0],
+                  "Single": 90.0, "Duplicated": 1.2, "Fragmented": 2.0, "Missing": 6.8}) \
+        .to_csv(res / "GenomeBinning/QC/busco_summary.tsv", sep="\t", index=False)
+    pd.DataFrame({"user_genome": bins, "classification": "d__Bacteria;p__Bacillota;c__Bacilli;o__Bacillales;f__Bacillaceae;g__Bacillus;s__"}) \
+        .to_csv(res / "Taxonomy/GTDB-Tk/gtdbtk_summary.tsv", sep="\t", index=False)
+    pd.DataFrame({"# bin": bins, "classification": "taxid assigned", "superkingdom": "Bacteria: 1.00", "phylum": "Bacillota: 1.00",
+                  "genus": "Bacillus: 0.9"}).to_csv(res / "Taxonomy/CAT/bat_summary.tsv", sep="\t", index=False)
+    found, notes = scan(str(res))
+    kinds = sorted((f.dtype, f.name) for f in found)
+    assert kinds == [("amplicon_table", "amplicon"), ("bracken", "bracken_db1"), ("mag_depths", "mags"),
+                     ("metaphlan", "metaphlan_metaphlan4")], kinds
+    assert any("not added" in n for n in notes)
+    pd.DataFrame({"sample": S, "group": ["A", "A", "B", "B"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    out = tmp_path / "proj"
+    r = CliRunner().invoke(app, ["scan", str(res), "-s", str(tmp_path / "samples.tsv"), "-w", str(out)])
+    assert r.exit_code == 0, r.output
+    cfg = load_config(str(out / "omiweave.yaml"))
+    assert cfg.groups == ["group"]                       # G20
+    m = build_project(cfg)
+    assert m.mod["amplicon"].n_obs == 4 and m.mod["amplicon"].n_vars > 0          # G1
+    assert m.mod["bracken_db1"].n_obs == 4 and m.mod["metaphlan_metaphlan4"].n_obs == 4   # G2, G3
+    mags = m.mod["mags"]
+    assert mags.n_vars == 3 and mags.var["BUSCO_Complete"].notna().all()           # G13, G16
+    notes_mag = " ".join(mags.uns["omiweave"]["notes"])
+    assert "unbinned/noclass" in notes_mag and "assembler-binner" in notes_mag     # G16, G17
+
+
+def test_metaphlan_all_unclassified_message(tmp_path):
+    """ST-018 G19: a MetaPhlAn table without species rows says so (not 'no sample IDs match')."""
+    p = tmp_path / "m.txt"
+    p.write_text("#mpa_v30\nclade_name\tA\tB\nUNCLASSIFIED\t100.0\t100.0\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="no rows at level species"):
+        readers.read_layer("metaphlan", table=str(p))
