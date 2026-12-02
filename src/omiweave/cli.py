@@ -100,6 +100,31 @@ def scan(folder: str = typer.Argument(..., help="results folder of an upstream p
 
 
 @app.command()
+def prepare(reads: str = typer.Argument(..., help="reads table: sample, data (amplicon|metagenome), platform, fastq_1 "
+                                                  "[, fastq_2, run, group]"),
+            outdir: str = typer.Option("omiweave_runs", "-o", "--outdir", help="one run folder per pipeline is written here"),
+            samples: str = typer.Option(None, "--samples", "-s", help="sample table (first column = sample ID)"),
+            databases: str = typer.Option(None, "--databases", help="nf-core/taxprofiler databases sheet "
+                                                                    "(tool,db_name,db_params,db_path)"),
+            taxonomy_dir: str = typer.Option(None, "--taxonomy-dir", help="NCBI taxdump folder: taxpasta tables get names and ranks"),
+            primer_fwd: str = typer.Option(None, "--primer-fwd"), primer_rev: str = typer.Option(None, "--primer-rev"),
+            skip_cutadapt: bool = typer.Option(False, "--skip-cutadapt", help="amplicon reads without primers"),
+            amplicon_db: str = typer.Option(None, "--amplicon-db", help="ampliseq --dada_ref_taxonomy, e.g. silva or gtdb"),
+            pipelines: str = typer.Option("ampliseq,taxprofiler,mag", "--pipelines")):
+    """Write nf-core samplesheets, parameters and a run script per pipeline; each script runs the pipeline and
+    imports its results into an OmiWeave project."""
+    from .launch import ReadsError
+    from .launch import prepare as do_prepare
+    try:
+        notes = do_prepare(reads, outdir, samples, databases, primer_fwd, primer_rev, skip_cutadapt, amplicon_db,
+                           taxonomy_dir, [x.strip() for x in pipelines.split(",") if x.strip()])
+    except ReadsError as e:
+        raise typer.BadParameter(str(e))
+    for n in notes:
+        typer.echo(n)
+
+
+@app.command()
 def validate(config: str):
     """Check a configuration; exit code 1 on errors."""
     from .config import load_config, validate_config

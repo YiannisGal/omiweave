@@ -1252,3 +1252,55 @@ def test_taxpasta_tables_from_taxprofiler(tmp_path):
     kr = m.mod["kraken2_db2"]
     assert kr.n_obs == 3 and "taxid 562" in set(kr.var_names)
     assert any("NCBI taxonomy IDs only" in n for n in kr.uns["omiweave"]["notes"])
+
+
+def test_prepare_nfcore_runs(tmp_path):
+    """D-038: one reads table -> ampliseq, taxprofiler (short and long separately) and mag samplesheets in the
+    documented formats; short and long reads of a sample share one mag row; mistakes stop with a clear message."""
+    from omiweave.launch import ReadsError, prepare
+    r = pd.DataFrame([
+        ["S1", "amplicon", "illumina", "a/S1_R1.fastq.gz", "a/S1_R2.fastq.gz"],
+        ["S2", "amplicon", "illumina", "a/S2_R1.fastq.gz", "a/S2_R2.fastq.gz"],
+        ["S1", "metagenome", "illumina", "m/S1_R1.fastq.gz", "m/S1_R2.fastq.gz"],
+        ["S2", "metagenome", "illumina", "m/S2_R1.fastq.gz", "m/S2_R2.fastq.gz"],
+        ["S1", "metagenome", "ont", "m/S1_ont.fastq.gz", ""],
+    ], columns=["sample", "data", "platform", "fastq_1", "fastq_2"])
+    r.to_csv(tmp_path / "reads.tsv", sep="\t", index=False)
+    pd.DataFrame({"sample_id": ["S1", "S2"], "site": ["a", "a"], "depth": [1, 2]}).to_csv(tmp_path / "s.tsv", sep="\t", index=False)
+    pd.DataFrame({"tool": ["kraken2", "bracken"], "db_name": ["k2", "k2"], "db_params": ["", ";-r 150"],
+                  "db_path": ["/db/k2", "/db/k2"]}).to_csv(tmp_path / "db.csv", index=False)
+    out = tmp_path / "runs"
+    with pytest.raises(ReadsError, match="primers"):
+        prepare(str(tmp_path / "reads.tsv"), str(out), str(tmp_path / "s.tsv"))
+    notes = prepare(str(tmp_path / "reads.tsv"), str(out), str(tmp_path / "s.tsv"), str(tmp_path / "db.csv"),
+                    "GTGYCAGCMGCCGCGGTAA", "GGACTACNVGGGTWTCTAAT")
+    a = pd.read_csv(out / "ampliseq/samplesheet.csv")
+    assert list(a.columns) == ["sample", "fastq_1", "fastq_2"] and os.path.isabs(a.fastq_1[0])
+    ap = (out / "ampliseq/params.yaml").read_text()
+    assert "primer_fwd: GTGYCAGCMGCCGCGGTAA" in ap and "sequencing_type" not in ap and "metadata" not in ap
+    ts = pd.read_csv(out / "taxprofiler_short/samplesheet.csv", keep_default_na=False)
+    assert list(ts.columns) == ["sample", "run_accession", "instrument_platform", "fastq_1", "fastq_2", "fasta"]
+    tl = pd.read_csv(out / "taxprofiler_long/samplesheet.csv", keep_default_na=False)
+    assert list(tl.instrument_platform) == ["OXFORD_NANOPORE"] and tl.fastq_2[0] == ""
+    assert "run_bracken: true" in (out / "taxprofiler_long/params.yaml").read_text()
+    assert any("bracken do not run on nanopore" in n for n in notes)
+    m = pd.read_csv(out / "mag/samplesheet.csv", keep_default_na=False)
+    assert list(m.columns) == ["sample", "run", "group", "short_reads_1", "short_reads_2", "long_reads",
+                               "short_reads_platform", "long_reads_platform"]
+    s1 = m[m["sample"] == "S1"].iloc[0]
+    assert len(m) == 2 and s1.long_reads.endswith("S1_ont.fastq.gz") and s1.long_reads_platform == "OXFORD_NANOPORE"
+    sh = (out / "mag/run.sh").read_text()
+    assert "nf-core/mag -r 5.5.0" in sh and "omiweave scan results -s ../samples.tsv -w project" in sh
+    # mistakes
+    bad = r.copy(); bad.loc[0, "fastq_1"] = "a/S1_R1.fastq"
+    bad.to_csv(tmp_path / "bad.tsv", sep="\t", index=False)
+    with pytest.raises(ReadsError, match="gzipped"):
+        prepare(str(tmp_path / "bad.tsv"), str(out), skip_cutadapt=True)
+    bad = r.copy(); bad.loc[0, "sample"] = "1-S"
+    bad.to_csv(tmp_path / "bad.tsv", sep="\t", index=False)
+    with pytest.raises(ReadsError, match="start with a letter"):
+        prepare(str(tmp_path / "bad.tsv"), str(out), skip_cutadapt=True)
+    ont = r[r.data == "amplicon"].assign(platform="ont", fastq_2="")
+    ont.to_csv(tmp_path / "ont.tsv", sep="\t", index=False)
+    prepare(str(tmp_path / "ont.tsv"), str(tmp_path / "o2"), skip_cutadapt=True)
+    assert "sequencing_type: nanopore" in (tmp_path / "o2/ampliseq/params.yaml").read_text()

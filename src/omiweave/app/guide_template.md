@@ -162,7 +162,9 @@ All tables may be tab-separated or CSV, and gzipped (`.gz`). Samples in columns,
 ## Do I need a server?
 
 Usually not. The heavy work (read processing, assembly, binning, annotation) happens upstream, before
-OmiWeave. OmiWeave itself works on the final tables, which are small. Two real projects, measured on
+OmiWeave. OmiWeave itself works on the final tables, which are small. If you start from raw reads, `omiweave prepare`
+writes ready-to-run nf-core/ampliseq, taxprofiler and mag runs for your server (see the README, *Starting from raw
+reads*); each run ends by writing an OmiWeave project you can copy to your laptop. Two real projects, measured on
 our server (one process; a laptop core is usually somewhat slower):
 
 | Project | Samples × layers | Full run (999 permutations, 3 network methods) | Memory |

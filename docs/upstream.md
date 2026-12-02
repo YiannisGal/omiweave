@@ -32,6 +32,30 @@ column), which is used as is. File columns of the samplesheet are dropped. The r
 ampliseq `--sequencing_type` pacbio/nanopore/iontorrent, taxprofiler `instrument_platform`, nf-core/mag long and short
 reads (hybrid).
 
+**Running the pipelines from OmiWeave (D-038):** `omiweave prepare reads.tsv -s samples.tsv -o runs` writes
+`runs/<pipeline>/{samplesheet.csv, params.yaml, run.sh}` for the pinned releases nf-core/ampliseq 3.1.0,
+taxprofiler 2.0.1 and mag 5.5.0. The reads table has one row per FASTQ file or pair:
+
+| column | meaning |
+|---|---|
+| `sample` | sample ID, as in the first column of the sample table (ampliseq: letters, digits, `_`, starting with a letter) |
+| `data` | `amplicon` → ampliseq; `metagenome` → taxprofiler and mag |
+| `platform` | `illumina`, `ont`, `ont_hq`, `pacbio_hifi`, `pacbio_clr`, `iontorrent`, `bgiseq`/`dnbseq`, `element` |
+| `fastq_1`, `fastq_2` | gzipped reads; `fastq_2` only for paired short reads; paths relative to the table are allowed |
+| `run` | optional; several files of one sample need different run IDs (merged by the pipelines) |
+| `group` | optional; nf-core/mag co-binning group (default: all samples in group 0) |
+
+- ampliseq: one platform and one read layout per run; `--sequencing_type` is set from the platform; primers are
+  required (or `--skip-cutadapt`); `--metadata` is the sample table when it has a non-numeric column with
+  repeated values; `--amplicon-db` sets `--dada_ref_taxonomy`.
+- taxprofiler: short and long reads go to separate runs (`taxprofiler_short`, `taxprofiler_long`), as its documentation
+  advises; `--run_<tool>` is set for every tool in the databases sheet (rows filtered by `db_type` if present);
+  `--run_profile_standardisation` writes the taxpasta tables; `--taxonomy-dir` (NCBI taxdump) adds names and ranks.
+- mag: short and long reads of the same sample and run share one row (hybrid); `--run_checkm2` is on.
+- Each `run.sh` runs `nextflow run nf-core/<pipeline> -r <version> -profile ${PROFILE:-docker} -params-file
+  params.yaml -resume "$@"` (extra Nextflow options pass through, e.g. `-c resources.config`), then
+  `omiweave scan results -s ../samples.tsv -w project`.
+
 **Hybrid and mixed read types:** a hybrid MAG set is one layer with `read_type: hybrid`.
 The same samples sequenced on two platforms are two layers; `method_comparison` then quantifies
 how they differ at a shared rank.

@@ -220,12 +220,22 @@ Everything the app does is also available in the terminal, for scripts, servers 
 omiweave demo gut_demo --which gut                                # or: --which sediment
 omiweave validate gut_demo/omiweave.yaml                           # check a project file
 omiweave scan path/to/pipeline/results -w my_project              # find layers, write a project file
+omiweave prepare reads.tsv -s samples.tsv -o runs --skip-cutadapt # nf-core samplesheets + run scripts (below)
 omiweave run gut_demo/omiweave.yaml -o gut_demo/results --offline  # all analyses + HTML report
 omiweave app gut_demo/results                                      # open the results in the app
 ```
 
 The project file written by the app is the same one you could write by hand; every option is described
 in [docs/configuration.md](docs/configuration.md).
+
+**Starting from raw reads:** OmiWeave does not process reads itself, but it prepares the nf-core runs that do.
+List your read files in one table (`sample`, `data` = amplicon or metagenome, `platform` = illumina, ont,
+pacbio_hifi, …, `fastq_1`, optional `fastq_2`) and run `omiweave prepare`. It writes one folder per pipeline
+(nf-core/ampliseq for amplicons; nf-core/taxprofiler, short and long reads separately, and nf-core/mag for
+metagenomes) with the samplesheet, the parameters and a `run.sh`. Each `run.sh` runs the pipeline (needs Nextflow
+and Docker, Singularity or Conda; `PROFILE=singularity bash run.sh`) and then writes an OmiWeave project from its
+results. taxprofiler needs your databases sheet (`--databases`); ampliseq needs the primers (`--primer-fwd`,
+`--primer-rev`). Details: [docs/upstream.md](docs/upstream.md). These pipelines need a server or a large workstation.
 
 **Running on a server or a big workstation:** install OmiWeave there in the same way, run
 `omiweave run ... -o results`, copy the `results` folder to your laptop and open it with
