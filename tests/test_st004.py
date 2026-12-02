@@ -1206,3 +1206,49 @@ def test_metaphlan_all_unclassified_message(tmp_path):
     p.write_text("#mpa_v30\nclade_name\tA\tB\nUNCLASSIFIED\t100.0\t100.0\n", encoding="utf-8")
     with pytest.raises(ValueError, match="no rows at level species"):
         readers.read_layer("metaphlan", table=str(p))
+
+
+def test_taxpasta_tables_from_taxprofiler(tmp_path):
+    """D-037: taxpasta tables of taxprofiler are read; tools already read from their own combined
+    reports are not added twice; sample names lose '_<db>.<tool>...'; with rank/lineage only the
+    chosen rank is kept and a taxonomy is built, without them taxa are NCBI IDs (with a note)."""
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    (res / "taxpasta").mkdir(parents=True)
+    (res / "bracken").mkdir()
+    S = ["2611", "2612", "2613"]
+    b = pd.DataFrame({"name": ["Homo sapiens"], "taxonomy_id": [9606], "taxonomy_lvl": "S"})
+    for s in S:
+        b[f"{s}_db1.bracken.tsv_num"] = 5
+        b[f"{s}_db1.bracken.tsv_frac"] = 1.0
+    b.to_csv(res / "bracken/bracken_db1_combined_reports.txt", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["4932", "9606"], **{f"{s}_db1.bracken": [3, 7] for s in S}}) \
+        .to_csv(res / "taxpasta/bracken_db1.tsv", sep="\t", index=False)                       # covered: skipped
+    pd.DataFrame({"taxonomy_id": ["562", "1423", "9606"], **{f"{s}_db2.kraken2.kraken2.report": [10, 4, 1] for s in S}}) \
+        .to_csv(res / "taxpasta/kraken2_db2.tsv", sep="\t", index=False)
+    pd.DataFrame({"taxonomy_id": ["2", "562", "1423", "561"],
+                  "name": ["Bacteria", "Escherichia coli", "Bacillus subtilis", "Escherichia"],
+                  "rank": ["superkingdom", "species", "species", "genus"],
+                  "lineage": ["Bacteria", "Bacteria;Pseudomonadota;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia;Escherichia coli",
+                              "Bacteria;Bacillota;Bacilli;Bacillales;Bacillaceae;Bacillus;Bacillus subtilis",
+                              "Bacteria;Pseudomonadota;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia"],
+                  "rank_lineage": ["superkingdom", "superkingdom;phylum;class;order;family;genus;species",
+                                   "superkingdom;phylum;class;order;family;genus;species",
+                                   "superkingdom;phylum;class;order;family;genus"],
+                  **{f"{s}_db1.kaiju": [100, 30, 20, 50] for s in S}}) \
+        .to_csv(res / "taxpasta/kaiju_db1.tsv", sep="\t", index=False)
+    found, notes = scan(str(res))
+    names = sorted(f.name for f in found)
+    assert names == ["bracken_db1", "kaiju_db1", "kraken2_db2"], names
+    pd.DataFrame({"sample_id": S, "group": ["A", "A", "B"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    from omiweave.wizard import layer_entry, make_config, save_config
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = load_config(save_config(make_config("tp", str(tmp_path / "samples.tsv"), "sample_id", [], [], layers,
+                                              base=str(tmp_path)), str(tmp_path)))
+    m = build_project(cfg)
+    kj = m.mod["kaiju_db1"]
+    assert kj.n_obs == 3 and set(kj.var_names) == {"Escherichia coli", "Bacillus subtilis"}
+    assert kj.var.loc["Bacillus subtilis", "phylum"] == "Bacillota"
+    kr = m.mod["kraken2_db2"]
+    assert kr.n_obs == 3 and "taxid 562" in set(kr.var_names)
+    assert any("NCBI taxonomy IDs only" in n for n in kr.uns["omiweave"]["notes"])

@@ -107,6 +107,19 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
         db = re.sub(r"^metaphlan_|_combined_reports\.txt$", "", os.path.basename(p))
         add(Found("nf-core/taxprofiler (MetaPhlAn)", "metaphlan", _slug(f"metaphlan_{db}"), {"table": p},
                   f"database {db}", options={"sample_suffix": [f"_{db}.metaphlan", f"_{db}"]}))
+    # taxpasta standardised tables cover every other profiler (D-037); tools already read above are skipped
+    covered = {("bracken", f.files["table"].split("bracken_")[-1].replace("_combined_reports.txt", ""))
+               for f in found if f.dtype == "bracken"} | \
+              {("metaphlan", f.files["table"].split("metaphlan_")[-1].replace("_combined_reports.txt", ""))
+               for f in found if f.dtype == "metaphlan"}
+    for p in _all(folder, "**/taxpasta/*.tsv"):
+        stem = os.path.basename(p)[:-4]
+        tool, _, db = stem.partition("_")
+        if not db or (tool, db) in covered or (tool == "kraken2" and ("bracken", db) in covered):
+            used.add(p)
+            continue
+        add(Found("nf-core/taxprofiler (taxpasta)", "taxpasta", _slug(stem), {"table": p},
+                  f"{tool}, database {db}", options={"sample_suffix": [f"re:_{re.escape(db)}\\..*"]}))
     if _all(folder, "**/kraken2/*_combined_reports.txt"):
         notes.append("Kraken2 combined reports found; use the Bracken tables (abundance-corrected) instead.")
     # ---- nf-core/mag

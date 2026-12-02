@@ -74,6 +74,16 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
         "name\ttaxonomy_id\ttaxonomy_lvl\tS01.bracken_num\tS01.bracken_frac\nEscherichia coli\t562\tS\t1200\t0.012",
         {"platform": ["Illumina", "ONT", "PacBio", "other"], "read_type": ["short", "long"]}),
     DataType(
+        "taxpasta", "Shotgun read profile (taxpasta / nf-core/taxprofiler)",
+        "taxpasta: Kraken2, Centrifuge, Kaiju, ganon, KMCP, MetaCache, mOTUs, DIAMOND, KrakenUniq, MetaPhlAn",
+        "taxpasta",
+        "Reads per taxon and sample in taxpasta's standard format. Names and ranks are there only if taxprofiler ran with "
+        "--taxpasta_add_name / --taxpasta_add_rank / --taxpasta_add_lineage; otherwise taxa are NCBI IDs.",
+        dict(assay="metagenome", omic="DNA", feature_type="taxon", platform="Illumina", read_type="short", marker="shotgun"),
+        (FileSlot(_TABLE, "taxpasta table (taxpasta/<tool>_<db>.tsv)", True),),
+        "taxonomy_id\t2611_db1.kraken2\t2612_db1.kraken2\n562\t120\t4",
+        {"platform": ["Illumina", "ONT", "PacBio", "other"], "read_type": ["short", "long"]}),
+    DataType(
         "metaphlan", "Shotgun read profile (MetaPhlAn)", "MetaPhlAn 2–4 (merge_metaphlan_tables.py), bioBakery", "metaphlan",
         "Relative abundance (%) of species per sample from marker genes in shotgun reads.",
         dict(assay="metagenome", omic="DNA", feature_type="taxon", platform="Illumina", read_type="short", marker="shotgun"),
@@ -208,6 +218,8 @@ def detect(path: str) -> tuple[str | None, str]:
         return "metaphlan", "MetaPhlAn clade names (k__…|p__…)"
     if re.match(r"#\s*(pathway|gene family)", low) or "_abundance" in low and "unmapped" in text.lower():
         return "humann", "HUMAnN header (# Pathway / # Gene Family, *_Abundance)"
+    if low.startswith("taxonomy_id\t") or low.startswith("taxonomy_id,"):
+        return "taxpasta", "taxpasta standardised profile (taxonomy_id + sample columns)"
     if "taxonomy_lvl" in low or "bracken_num" in low or "new_est_reads" in low:
         return "bracken", "Bracken columns (taxonomy_lvl, *_num / new_est_reads)"
     if "relative abundance (%)" in low or (low.startswith("genome\t") and re.search(r"\t\S.* (mean|tpm|read count)", low)):
@@ -248,7 +260,7 @@ def detect(path: str) -> tuple[str | None, str]:
 
 
 def suggest_name(dtype: str, existing: list[str]) -> str:
-    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa",
+    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa", "taxpasta": "mg_taxa",
             "mags": "mags", "mag_depths": "mags", "humann": "mg_functions", "ko_table": "functions", "featurecounts": "mt_genes",
             "salmon": "mt_genes", "maxquant": "proteins", "fragpipe": "proteins", "metabolites": "metabolites"}.get(dtype, "layer")
     name, k = base, 2

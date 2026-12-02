@@ -351,6 +351,70 @@ def read_mag_depths(table, checkm2=None, gtdbtk=None, busco=None, keep_samples=N
     return Imported(values, var, "coverage", notes)
 
 
+_NCBI_RANK = {"superkingdom": "domain", "domain": "domain", "realm": "domain", "phylum": "phylum", "class": "class",
+              "order": "order", "family": "family", "genus": "genus", "species": "species"}
+
+
+def read_taxpasta(table, level: str = "species", keep_samples=None, **_) -> Imported:
+    """taxpasta standardised profile (nf-core/taxprofiler `taxpasta/<tool>_<db>.tsv`): `taxonomy_id`
+    plus one count column per sample, optionally `name`, `rank`, `lineage`, `id_lineage`, `rank_lineage`
+    (taxprofiler --taxpasta_add_name / _rank / _lineage / _ranklineage with --taxpasta_taxonomy_dir).
+    With `rank`, only rows at `level` are kept (profilers such as Kraken2 report every rank, so
+    rows of different ranks would count the same reads twice). With `lineage` + `rank_lineage`
+    the features get a full taxonomy; with `name` only, the name; otherwise 'taxid <id>' (D-037)."""
+    head = _read_table(table, nrows=0)
+    meta_cols = [c for c in head.columns if c in {"taxonomy_id", "name", "rank", "lineage", "id_lineage", "rank_lineage"}]
+    usecols = None
+    if keep_samples is not None:
+        keep = set(map(str, keep_samples))
+        usecols = meta_cols + [c for c in head.columns if c not in meta_cols and str(c) in keep]
+    df = _read_table(table, usecols=usecols, dtype={c: str for c in meta_cols})
+    notes = []
+    if "taxonomy_id" not in df.columns:
+        raise ValueError(f"{table}: no taxonomy_id column; not a taxpasta table")
+    if "rank" in df.columns:
+        n0 = len(df)
+        df = df[df["rank"].astype(str).str.lower() == level]
+        notes.append(f"{len(df)} of {n0} taxa at rank {level} kept (other ranks hold the same reads again).")
+        if df.empty:
+            raise EmptyLayer(f"{table}: no taxa at rank {level}")
+    else:
+        notes.append("No 'rank' column (taxprofiler --taxpasta_add_rank): rows of different ranks are kept; for "
+                     "profilers that report every rank (Kraken2, Centrifuge) reads can be counted more than once.")
+    samples = [c for c in df.columns if c not in meta_cols]
+    values = df[samples].apply(pd.to_numeric, errors="coerce").fillna(0)
+    tid = df["taxonomy_id"].astype(str)
+    if "lineage" in df.columns and "rank_lineage" in df.columns:
+        rows = []
+        for lin, rl in zip(df["lineage"].fillna(""), df["rank_lineage"].fillna("")):
+            names, ranks = str(lin).split(";"), str(rl).split(";")
+            row = dict.fromkeys(RANKS)
+            for nm, rk in zip(names, ranks):
+                r = _NCBI_RANK.get(rk.strip().lower())
+                if r and nm.strip():
+                    row[r] = nm.strip()
+            rows.append(row)
+        tax = pd.DataFrame(rows, columns=RANKS)
+        tax.index = tid.values
+        values.index = tid.values
+        labels = label_at_rank(tax, level)
+        values.index = labels.values
+        tax.index = labels.values
+        values = values.groupby(level=0).sum()
+        tax = tax[~tax.index.duplicated()]
+    else:
+        names = df["name"].astype(str) if "name" in df.columns else "taxid " + tid
+        values.index = names.values
+        values = values.groupby(level=0).sum()
+        tax = pd.DataFrame(index=values.index, columns=RANKS)
+        if "name" in df.columns and "rank" in df.columns and level in RANKS:
+            tax[level] = values.index
+        if "name" not in df.columns:
+            notes.append("Taxa are NCBI taxonomy IDs only, so no rank filter: counts at different ranks are mixed. Run taxprofiler with --taxpasta_add_name and "
+                         "--taxpasta_add_lineage (needs --taxpasta_taxonomy_dir) for names and ranks.")
+    return Imported(values, tax, "counts", notes)
+
+
 def read_coverm(table, method: str | None = None, checkm2=None, gtdbtk=None, **_) -> Imported:
     """CoverM `genome` output (Genome, '<sample> <Method>' columns); `table` may be a list
     or glob of per-sample files. Annotates MAGs with CheckM2 quality and GTDB-Tk
@@ -511,6 +575,7 @@ READERS = {
     "metaphlan": read_metaphlan,
     "coverm": read_coverm,
     "mag_depths": read_mag_depths,
+    "taxpasta": read_taxpasta,
     "featurecounts": read_featurecounts,
     "salmon": read_salmon,
     "maxquant": read_maxquant,

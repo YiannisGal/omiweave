@@ -85,8 +85,17 @@ def _read_sample_table(path: str, id: str | None = None, where: dict | None = No
 
 
 def _strip_suffix(name: str, suffixes) -> str:
+    """Remove the first matching suffix; an item 're:<pattern>' is a regular expression
+    anchored at the end (e.g. 're:_db1\\..*' for '2611_db1.kraken2.kraken2.report')."""
+    import re
     for suf in suffixes or []:
-        if suf and str(name).endswith(suf):
+        if not suf:
+            continue
+        if str(suf).startswith("re:"):
+            new = re.sub(str(suf)[3:] + "$", "", str(name))
+            if new != str(name):
+                return new
+        elif str(name).endswith(suf):
             return str(name)[: -len(suf)]
     return str(name)
 
@@ -118,7 +127,10 @@ def _names_in_file(sample_ids: pd.Index, lay: LayerConfig) -> set[str]:
     keep = set(map(str, sample_ids))
     suffixes = lay.options.get("sample_suffix")
     if suffixes:
-        keep |= {k + s for k in list(keep) for s in ([suffixes] if isinstance(suffixes, str) else suffixes)}
+        suf = [suffixes] if isinstance(suffixes, str) else list(suffixes)
+        if any(str(s).startswith("re:") for s in suf):
+            return None                                     # cannot list the names: read every sample column
+        keep |= {k + s for k in list(keep) for s in suf}
     if lay.sample_map:
         m = pd.read_csv(lay.sample_map, sep=None, engine="python", dtype=str)
         keep |= {a for a, b in zip(m.iloc[:, 0], m.iloc[:, 1]) if b in keep}
