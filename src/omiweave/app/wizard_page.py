@@ -73,8 +73,8 @@ def file_input(label: str, key: str, help: str = "", multiple: bool = False, sub
             return None
         paths = _save_uploads(up if multiple else [up], sub)
         return paths if multiple and len(paths) > 1 else paths[0]
-    txt = st.text_input("Path" + (" or pattern such as /data/bracken/*.tsv" if multiple else ""), key=f"{key}_path",
-                        label_visibility="visible", placeholder="/path/to/file.tsv")
+    txt = ui.path_input("Path" + (" or pattern such as /data/bracken/*.tsv" if multiple else ""), f"{key}_path",
+                        "file", placeholder="/path/to/file.tsv")
     if not txt.strip():
         return None
     p = os.path.expanduser(txt.strip())
@@ -99,8 +99,8 @@ def _step_project() -> None:
                 "(`omiweave.yaml`) and the results. You can re-run it later from the command line.")
     name = st.text_input("Project name", value=w["name"], placeholder="e.g. river_sediments_2025", key="wz_name")
     default = os.path.join(os.path.expanduser("~"), "omiweave_projects", _slug(name)) if name else ""
-    folder = st.text_input("Project folder (on the computer running OmiWeave)", value=w["folder"] or default,
-                           key=f"wz_folder_{_slug(name)}")
+    folder = ui.path_input("Project folder (on the computer running OmiWeave; created if missing)",
+                           f"wz_folder_{_slug(name)}", default=w["folder"] or default)
     w["name"], w["folder"] = name.strip(), os.path.expanduser(folder.strip())
     ok = bool(w["name"] and w["folder"])
     if ok and os.path.exists(os.path.join(w["folder"], "omiweave.yaml")):
@@ -179,7 +179,7 @@ def _from_pipeline_folder() -> None:
     with st.expander("Add layers from a pipeline results folder (nf-core/ampliseq, taxprofiler, mag, Emu, HUMAnN …)"):
         st.caption("Type the path of the folder your pipeline wrote (on the computer running OmiWeave). OmiWeave "
                    "looks for the pipelines' documented output files and recognises other tables by their content.")
-        folder = st.text_input("Results folder", key="wz_scan_dir", placeholder="/path/to/pipeline/results")
+        folder = ui.path_input("Results folder", "wz_scan_dir", placeholder="/path/to/pipeline/results")
         if not folder.strip():
             return
         try:

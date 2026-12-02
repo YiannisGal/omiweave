@@ -240,3 +240,83 @@ def downloads(tables: dict, key: str) -> None:
 def status_counts(index: list[dict]) -> dict:
     s = pd.Series([e.get("status") for e in index])
     return {k: int((s == k).sum()) for k in ["ok", "skipped", "failed"]}
+
+
+# --------------------------------------------------------------------------- path picker
+_UP = "⬆ Parent folder"
+_MAX_ENTRIES = 500
+
+
+def _start_dir(value: str | None) -> str:
+    """The folder to open the browser in: the typed path (or its nearest existing parent), else home."""
+    p = os.path.abspath(os.path.expanduser(value.strip())) if value and value.strip() else os.path.expanduser("~")
+    while p and not os.path.isdir(p):
+        parent = os.path.dirname(p)
+        if parent == p:
+            return os.path.expanduser("~")
+        p = parent
+    return p
+
+
+def _listing(folder: str, exts: tuple) -> tuple[list[str], list[str], str]:
+    try:
+        names = sorted(os.listdir(folder), key=str.lower)
+    except OSError as e:
+        return [], [], f"Cannot open this folder: {e.strerror}"
+    dirs = [n for n in names if not n.startswith(".") and os.path.isdir(os.path.join(folder, n))]
+    files = [n for n in names if not n.startswith(".") and os.path.isfile(os.path.join(folder, n))
+             and (not exts or n.lower().endswith(exts))]
+    note = ""
+    if len(dirs) > _MAX_ENTRIES or len(files) > _MAX_ENTRIES:
+        note = f"Showing the first {_MAX_ENTRIES} entries; type the path to go further."
+    return dirs[:_MAX_ENTRIES], files[:_MAX_ENTRIES], note
+
+
+def _browse_go(key: str, cwd: str) -> None:
+    pick = st.session_state.get(f"{key}__nav")
+    if pick:
+        st.session_state[f"{key}__cwd"] = os.path.dirname(cwd) if pick == _UP else os.path.join(cwd, pick.rstrip("/"))
+    st.session_state[f"{key}__nav"] = None
+
+
+def _browse_use(key: str, path: str) -> None:
+    st.session_state[key] = path
+    st.session_state[f"{key}__open"] = False
+
+
+def _browse_toggle(key: str) -> None:
+    opening = not st.session_state.get(f"{key}__open", False)
+    st.session_state[f"{key}__open"] = opening
+    if opening:
+        st.session_state[f"{key}__cwd"] = _start_dir(st.session_state.get(key))
+
+
+def path_input(label: str, key: str, kind: str = "dir", exts: tuple = (), default: str = "",
+               placeholder: str = "", help: str | None = None) -> str:
+    """A path on the computer running OmiWeave: typed, or chosen with Browse (a folder browser in the page;
+    the browser cannot open a dialog on that computer). kind 'dir' picks a folder, 'file' a file with one of
+    `exts`. Returns the text as typed or chosen (stripped)."""
+    if key not in st.session_state:
+        st.session_state[key] = default
+    c1, c2 = st.columns([6, 1], vertical_alignment="bottom")
+    value = c1.text_input(label, key=key, placeholder=placeholder, help=help)
+    c2.button("Close" if st.session_state.get(f"{key}__open") else "Browse", key=f"{key}__btn",
+              on_click=_browse_toggle, args=(key,), width="stretch")
+    if st.session_state.get(f"{key}__open"):
+        with st.container(border=True):
+            cwd = st.session_state.get(f"{key}__cwd") or _start_dir(value)
+            dirs, files, note = _listing(cwd, tuple(e.lower() for e in exts))
+            st.caption(cwd)
+            if note:
+                st.caption(note)
+            opts = ([_UP] if os.path.dirname(cwd) != cwd else []) + [d + "/" for d in dirs]
+            st.selectbox("Open a folder", opts, index=None, placeholder=f"{len(dirs)} folders here — choose one to open",
+                         key=f"{key}__nav", on_change=_browse_go, args=(key, cwd))
+            if kind == "file":
+                f = st.selectbox("File", files, index=None, key=f"{key}__file",
+                                 placeholder=f"{len(files)} matching files here" if files else "No matching files here")
+                st.button("Use this file", type="primary", disabled=not f, key=f"{key}__usef",
+                          on_click=_browse_use, args=(key, os.path.join(cwd, f) if f else ""))
+            else:
+                st.button("Use this folder", type="primary", key=f"{key}__used", on_click=_browse_use, args=(key, cwd))
+    return (value or "").strip()

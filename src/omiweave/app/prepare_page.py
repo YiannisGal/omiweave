@@ -29,8 +29,8 @@ def _add_folder() -> None:
     with st.expander("Add the reads in a folder", expanded=_reads().empty):
         st.caption("Every .fastq.gz / .fq.gz in the folder. Illumina names (S1_R1_001.fastq.gz, S1_1.fq.gz) are "
                    "paired; long-read files are one sample each, named after the file. Check the sample names below.")
-        c1, c2, c3 = st.columns([3, 1, 1])
-        folder = c1.text_input("Folder with reads", key="pp_folder", placeholder="/data/run1/fastq")
+        folder = ui.path_input("Folder with reads", "pp_folder", placeholder="/data/run1/fastq")
+        c2, c3, _ = st.columns([1, 1, 2])
         data = c2.selectbox("Data", ["amplicon", "metagenome"], key="pp_data")
         plat = c3.selectbox("Platform", PLATFORMS, key="pp_platform")
         if st.button("Add these reads", key="pp_add", disabled=not folder.strip()):
@@ -45,7 +45,7 @@ def _add_folder() -> None:
             S["pp_reads"] = pd.concat([_reads(), new], ignore_index=True)
             st.rerun()
     with st.expander("…or load a reads table you already have"):
-        p = st.text_input("Reads table (TSV or CSV)", key="pp_table", placeholder="/path/to/reads.tsv")
+        p = ui.path_input("Reads table (TSV or CSV)", "pp_table", "file", (".tsv", ".csv", ".txt"), placeholder="/path/to/reads.tsv")
         if st.button("Load", key="pp_load", disabled=not p.strip()):
             try:
                 t = pd.read_csv(p.strip(), sep="," if p.strip().lower().endswith(".csv") else "\t", dtype=str,
@@ -72,9 +72,9 @@ def page_prepare() -> None:
                "same sample name; nf-core/mag assembles them together (hybrid).")
 
     st.markdown("### 2 Samples and options")
-    out = st.text_input("Folder for the runs", key="pp_out", placeholder="/data/my_study/runs")
-    samples = st.text_input("Sample table (optional; first column = sample ID)", key="pp_samples",
-                            placeholder="/data/my_study/samples.tsv")
+    out = ui.path_input("Folder for the runs (created if missing)", "pp_out", placeholder="/data/my_study/runs")
+    samples = ui.path_input("Sample table (optional; first column = sample ID)", "pp_samples", "file",
+                            (".tsv", ".csv", ".txt"), placeholder="/data/my_study/samples.tsv")
     data = set(edited["data"]) if len(edited) else set()
     opts: dict = {}
     if "amplicon" in data:
@@ -90,10 +90,10 @@ def page_prepare() -> None:
         opts["amplicon_db"] = None if db.startswith("pipeline") else db
     if "metagenome" in data:
         st.markdown("**Metagenomes (nf-core/taxprofiler and nf-core/mag)**")
-        opts["databases"] = st.text_input("taxprofiler databases sheet (tool,db_name,db_params,db_path); "
-                                          "leave empty to skip taxprofiler", key="pp_db") or None
-        opts["taxonomy_dir"] = st.text_input("NCBI taxonomy folder (taxdump), for taxon names in the taxpasta "
-                                             "tables (optional)", key="pp_tax") or None
+        opts["databases"] = ui.path_input("taxprofiler databases sheet (tool,db_name,db_params,db_path); "
+                                          "leave empty to skip taxprofiler", "pp_db", "file", (".csv",)) or None
+        opts["taxonomy_dir"] = ui.path_input("NCBI taxonomy folder (taxdump), for taxon names in the taxpasta "
+                                             "tables (optional)", "pp_tax") or None
         pick = st.multiselect("Pipelines", ["taxprofiler", "mag"], default=["taxprofiler", "mag"], key="pp_pipes")
         opts["pipelines"] = (["ampliseq"] if "amplicon" in data else []) + pick
 

@@ -196,3 +196,27 @@ def test_prepare_page_writes_runs(tmp_path):
     assert not at.exception, [e.value for e in at.exception]
     assert os.path.exists(tmp_path / "runs/ampliseq/run.sh"), at.session_state["pp_error"]
     assert any("run folder" in s.value for s in at.success)
+
+
+def test_browse_picks_folder_and_file(tmp_path):
+    """Browse: open a subfolder, go up, use a folder; pick a file filtered by extension."""
+    (tmp_path / "runs" / "deep").mkdir(parents=True)
+    (tmp_path / "samples.tsv").write_text("x\n")
+    (tmp_path / "notes.md").write_text("x\n")
+    at = st_testing.AppTest.from_function(_prepare_page, default_timeout=120)
+    at.run()
+    at.text_input(key="pp_out").input(str(tmp_path / "missing" / "new")).run()   # nearest existing parent
+    at.button(key="pp_out__btn").click().run()
+    assert at.session_state["pp_out__cwd"] == str(tmp_path)
+    at.selectbox(key="pp_out__nav").select("runs/").run()
+    at.selectbox(key="pp_out__nav").select("deep/").run()
+    at.selectbox(key="pp_out__nav").select("⬆ Parent folder").run()
+    at.button(key="pp_out__used").click().run()
+    assert at.text_input(key="pp_out").value == str(tmp_path / "runs")
+    at.text_input(key="pp_samples").input(str(tmp_path)).run()
+    at.button(key="pp_samples__btn").click().run()
+    assert at.selectbox(key="pp_samples__file").options == ["samples.tsv"]
+    at.selectbox(key="pp_samples__file").select("samples.tsv").run()
+    at.button(key="pp_samples__usef").click().run()
+    assert at.text_input(key="pp_samples").value == str(tmp_path / "samples.tsv")
+    assert not at.exception, [e.value for e in at.exception]

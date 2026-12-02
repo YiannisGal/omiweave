@@ -135,7 +135,8 @@ def page_open() -> None:
     if how == "Results folder":
         st.markdown("The folder written by `omiweave run`. It contains `project.h5mu` and the precomputed results, "
                     "which the Results page shows without recomputing.")
-        folder = st.text_input("Folder on the computer running OmiWeave", placeholder="e.g. ~/projects/my_core/results")
+        folder = ui.path_input("Folder on the computer running OmiWeave", "open_folder",
+                               placeholder="e.g. ~/projects/my_core/results")
         if st.button("Open folder", type="primary"):
             h5, res = _find_project(folder) if folder.strip() else (None, None)
             if not folder.strip():
@@ -149,7 +150,8 @@ def page_open() -> None:
     elif how == "Configuration file":
         st.markdown("A project YAML (see docs/configuration.md). The project is built here; run "
                     "`omiweave run <yaml>` on the command line to also precompute every analysis.")
-        path = st.text_input("Path to the configuration file", placeholder="e.g. ~/projects/my_core/omiweave.yaml")
+        path = ui.path_input("Path to the configuration file", "open_config", "file", (".yaml", ".yml"),
+                             placeholder="e.g. ~/projects/my_core/omiweave.yaml")
         if st.button("Build project", type="primary") and path.strip():
             from omiweave.config import load_config, validate_config
             from omiweave.model import build_project
