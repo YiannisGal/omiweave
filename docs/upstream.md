@@ -50,8 +50,10 @@ taxprofiler 2.0.1 and mag 5.5.0. The reads table has one row per FASTQ file or p
   repeated values; `--amplicon-db` sets `--dada_ref_taxonomy`.
 - taxprofiler: short and long reads go to separate runs (`taxprofiler_short`, `taxprofiler_long`), as its documentation
   advises; `--run_<tool>` is set for every tool in the databases sheet (rows filtered by `db_type` if present);
-  `--run_profile_standardisation` writes the taxpasta tables; `--taxonomy-dir` (NCBI taxdump) adds names and ranks.
-- mag: short and long reads of the same sample and run share one row (hybrid); `--run_checkm2` is on.
+  `--run_profile_standardisation` writes the taxpasta tables; `--perform_runmerging` gives one profile per sample; sylph needs `--sylph-taxonomy` (otherwise it is left out); `--taxonomy-dir` (NCBI taxdump) adds names and ranks.
+- mag: short and long reads of the same sample and run share one row (hybrid); `--run_checkm2` is on. Without a
+  `group` column, samples with the same short/long platforms form one group (mag needs one platform combination per
+  group). Sample IDs made only of digits are rejected by mag's schema: rename them (e.g. `S2611`).
 - Each `run.sh` runs `nextflow run nf-core/<pipeline> -r <version> -profile ${PROFILE:-docker} -params-file
   params.yaml -resume "$@"` (extra Nextflow options pass through, e.g. `-c resources.config`), then
   `omiweave scan results -s ../samples.tsv -w project`.

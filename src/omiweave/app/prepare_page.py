@@ -94,6 +94,8 @@ def page_prepare() -> None:
                                           "leave empty to skip taxprofiler", "pp_db", "file", (".csv",)) or None
         opts["taxonomy_dir"] = ui.path_input("NCBI taxonomy folder (taxdump), for taxon names in the taxpasta "
                                              "tables (optional)", "pp_tax") or None
+        opts["sylph_taxonomy"] = st.text_input("sylph taxonomy metadata (only if the databases sheet has sylph)",
+                                               key="pp_sylph") or None
         pick = st.multiselect("Pipelines", ["taxprofiler", "mag"], default=["taxprofiler", "mag"], key="pp_pipes")
         opts["pipelines"] = (["ampliseq"] if "amplicon" in data else []) + pick
 

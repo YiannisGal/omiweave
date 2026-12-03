@@ -75,6 +75,10 @@ def read_reads(path: str) -> pd.DataFrame:
     if notgz:
         raise ReadsError(f"nf-core pipelines need gzipped reads (.fastq.gz): {', '.join(notgz[:3])}"
                          + (f" and {len(notgz) - 3} more" if len(notgz) > 3 else ""))
+    files = pd.concat([t["fastq_1"], t["fastq_2"][t["fastq_2"] != ""]])
+    dup = sorted(set(files[files.duplicated()]))
+    if dup:                          # nf-core schemas reject a file listed twice (ST-022)
+        raise ReadsError(f"the same read file is listed more than once: {', '.join(dup[:3])}")
     long_pairs = t[(t["platform"].isin(LONG)) & (t["fastq_2"] != "")]
     if len(long_pairs):
         raise ReadsError(f"long reads have no fastq_2 (rows for {', '.join(long_pairs['sample'])})")
@@ -151,7 +155,17 @@ def mag_sheet(t: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                     lr[["sample", "run", "group", "long_reads", "long_reads_platform"]],
                     on=["sample", "run"], how="outer", suffixes=("", "_l")).fillna("")
     rows["group"] = rows["group"].where(rows["group"] != "", rows.pop("group_l"))
-    rows["group"] = rows["group"].replace("", "0")          # one co-binning group unless given (nf-core examples: 0)
+    numeric = sorted(x for x in rows["sample"].unique() if re.fullmatch(r"[0-9]+", x))
+    if numeric:                      # mag's schema reads them as integers and rejects them (ST-022)
+        raise ReadsError("nf-core/mag rejects sample IDs made only of digits; rename them in both the reads and the "
+                         f"sample table (e.g. S{numeric[0]}): {', '.join(numeric)}")
+    # mag maps reads within a group and needs one platform combination per group (ST-022): unless groups are given,
+    # samples with the same short/long platforms form one group
+    sig = (rows["short_reads_platform"].replace("", "none") + "_" + rows["long_reads_platform"].replace("", "none")) \
+        if len(short) and len(long_) else None
+    if sig is None:
+        sig = pd.Series("0", index=rows.index)
+    rows["group"] = rows["group"].where(rows["group"] != "", sig)
     cols = ["sample", "run", "group", "short_reads_1", "short_reads_2", "long_reads", "short_reads_platform",
             "long_reads_platform"]
     if not len(short):
@@ -195,7 +209,7 @@ echo "Project file: $(pwd)/project/omiweave.yaml  ->  omiweave run project/omiwe
 def prepare(reads: str, outdir: str, samples: str | None = None, databases: str | None = None,
             primer_fwd: str | None = None, primer_rev: str | None = None, skip_cutadapt: bool = False,
             amplicon_db: str | None = None, taxonomy_dir: str | None = None,
-            pipelines: list[str] | None = None) -> list[str]:
+            pipelines: list[str] | None = None, sylph_taxonomy: str | None = None) -> list[str]:
     """Write one run folder per pipeline under `outdir`; returns notes (what was written, what was left out)."""
     t = read_reads(reads)
     os.makedirs(outdir, exist_ok=True)
@@ -268,7 +282,14 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
                 dbk.to_csv(os.path.join(d, "databases.csv"), index=False)
                 params = {"databases": os.path.abspath(os.path.join(d, "databases.csv")),
                           **{f"run_{x}": True for x in sorted(set(dbk["tool"].str.lower()))},
-                          "run_profile_standardisation": True}
+                          "run_profile_standardisation": True,
+                          "perform_runmerging": True}       # one profile per sample, not per run (ST-022)
+                if params.get("run_sylph"):
+                    if sylph_taxonomy:
+                        params["sylph_taxonomy"] = sylph_taxonomy
+                    else:                 # sylph-tax needs its taxonomy metadata (ST-022)
+                        params["run_sylph"] = False
+                        notes.append(f"taxprofiler_{kind}: sylph left out: give its taxonomy metadata (--sylph-taxonomy)")
                 if taxonomy_dir:
                     params.update(taxpasta_taxonomy_dir=os.path.abspath(taxonomy_dir), taxpasta_add_name=True,
                                   taxpasta_add_rank=True, taxpasta_add_lineage=True, taxpasta_add_ranklineage=True)

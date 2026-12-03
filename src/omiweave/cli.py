@@ -110,14 +110,16 @@ def prepare(reads: str = typer.Argument(..., help="reads table: sample, data (am
             primer_fwd: str = typer.Option(None, "--primer-fwd"), primer_rev: str = typer.Option(None, "--primer-rev"),
             skip_cutadapt: bool = typer.Option(False, "--skip-cutadapt", help="amplicon reads without primers"),
             amplicon_db: str = typer.Option(None, "--amplicon-db", help="ampliseq --dada_ref_taxonomy, e.g. silva or gtdb"),
-            pipelines: str = typer.Option("ampliseq,taxprofiler,mag", "--pipelines")):
+            pipelines: str = typer.Option("ampliseq,taxprofiler,mag", "--pipelines"),
+            sylph_taxonomy: str = typer.Option(None, "--sylph-taxonomy", help="taxprofiler --sylph_taxonomy, needed "
+                                                                              "when the databases sheet has sylph")):
     """Write nf-core samplesheets, parameters and a run script per pipeline; each script runs the pipeline and
     imports its results into an OmiWeave project."""
     from .launch import ReadsError
     from .launch import prepare as do_prepare
     try:
         notes = do_prepare(reads, outdir, samples, databases, primer_fwd, primer_rev, skip_cutadapt, amplicon_db,
-                           taxonomy_dir, [x.strip() for x in pipelines.split(",") if x.strip()])
+                           taxonomy_dir, [x.strip() for x in pipelines.split(",") if x.strip()], sylph_taxonomy)
     except ReadsError as e:
         raise typer.BadParameter(str(e))
     for n in notes:

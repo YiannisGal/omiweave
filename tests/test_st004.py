@@ -1289,6 +1289,24 @@ def test_prepare_nfcore_runs(tmp_path):
                                "short_reads_platform", "long_reads_platform"]
     s1 = m[m["sample"] == "S1"].iloc[0]
     assert len(m) == 2 and s1.long_reads.endswith("S1_ont.fastq.gz") and s1.long_reads_platform == "OXFORD_NANOPORE"
+    assert s1.group == "ILLUMINA_OXFORD_NANOPORE" and m.loc[m["sample"] == "S2", "group"].iloc[0] == "ILLUMINA_none"
+    tp = (out / "taxprofiler_short/params.yaml").read_text()
+    assert "perform_runmerging: true" in tp
+    # ST-022: digits-only IDs for mag, a file listed twice, sylph without its taxonomy
+    num = r[r.data == "metagenome"].replace({"S1": "2611", "S2": "2612"})
+    num.to_csv(tmp_path / "num.tsv", sep="\t", index=False)
+    with pytest.raises(ReadsError, match="only of digits"):
+        prepare(str(tmp_path / "num.tsv"), str(tmp_path / "o3"), pipelines=["mag"])
+    dup = r.copy(); dup.loc[3, "fastq_1"] = dup.loc[2, "fastq_1"]
+    dup.to_csv(tmp_path / "dup.tsv", sep="\t", index=False)
+    with pytest.raises(ReadsError, match="more than once"):
+        prepare(str(tmp_path / "dup.tsv"), str(tmp_path / "o4"), skip_cutadapt=True)
+    pd.DataFrame({"tool": ["sylph"], "db_name": ["s1"], "db_params": [""], "db_path": ["/db/s.syldb"]}) \
+        .to_csv(tmp_path / "sy.csv", index=False)
+    n2 = prepare(str(tmp_path / "reads.tsv"), str(tmp_path / "o5"), databases=str(tmp_path / "sy.csv"),
+                 skip_cutadapt=True, pipelines=["taxprofiler"])
+    assert "run_sylph: false" in (tmp_path / "o5/taxprofiler_short/params.yaml").read_text()
+    assert any("sylph left out" in n for n in n2)
     sh = (out / "mag/run.sh").read_text()
     assert "nf-core/mag -r 5.5.0" in sh and "omiweave scan results -s ../samples.tsv -w project" in sh
     # mistakes
