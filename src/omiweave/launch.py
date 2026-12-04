@@ -176,6 +176,31 @@ def mag_sheet(t: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return rows[cols].sort_values(["sample", "run"]).reset_index(drop=True), params
 
 
+LONG_READ_SKIPPED = {"bracken", "ganon", "kmcp"}   # taxprofiler 2.0 skips these for long reads
+
+
+def _long_read_databases(db: pd.DataFrame) -> tuple[pd.DataFrame, str]:
+    """The sheet for a long-read run: taxprofiler skips Bracken (and ganon, KMCP) on long reads, and with a Bracken row
+    Kraken2 does not run either (ST-032 N1). A Bracken row becomes a Kraken2 row on the same database, with the
+    Kraken2 part of its parameters (before ';'), unless the sheet already has Kraken2 on that database."""
+    db = db.copy()
+    tool = db["tool"].str.lower()
+    k2_names = set(db.loc[tool == "kraken2", "db_name"])
+    br = db[tool == "bracken"]
+    conv = br[~br["db_name"].isin(k2_names)].copy()
+    conv["tool"] = "kraken2"
+    conv["db_params"] = conv["db_params"].fillna("").astype(str).str.split(";").str[0]
+    other = sorted(set(tool[tool.isin(LONG_READ_SKIPPED - {"bracken"})]))
+    out = pd.concat([db[~tool.isin(LONG_READ_SKIPPED)], conv], ignore_index=True)
+    msg = []
+    if len(br):
+        msg.append("Bracken does not run on long reads, so Kraken2 is used on the same database"
+                   + (f" ({', '.join(conv['db_name'])})" if len(conv) else ""))
+    if other:
+        msg.append(f"{', '.join(other)} do not run on long reads (taxprofiler docs)")
+    return out, "; ".join(msg)
+
+
 def read_databases(path: str) -> pd.DataFrame:
     """The taxprofiler databases sheet as given (tool,db_name,db_params[,db_type],db_path)."""
     d = pd.read_csv(path, dtype=str, keep_default_na=False)
@@ -286,6 +311,15 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
                 dbk = db
                 if "db_type" in db.columns:
                     dbk = db[db["db_type"].str.contains(kind) | (db["db_type"] == "")]
+                if kind == "long":
+                    dbk, msg = _long_read_databases(dbk)
+                    if msg:
+                        notes.append(f"taxprofiler_long: {msg}")
+                    if dbk.empty:
+                        notes.append("taxprofiler_long left out: no database in the sheet runs on long reads")
+                        if not os.listdir(d):
+                            os.rmdir(d)
+                        continue
                 dbk.to_csv(os.path.join(d, "databases.csv"), index=False)
                 tools_k = set(dbk["tool"].str.lower())
                 if "bracken" in tools_k:          # Bracken works on Kraken2's output: taxprofiler needs both (ST-029 G3)
@@ -307,10 +341,6 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
                                  "{ memory = 4.GB } }\n")
                     params.update(taxpasta_taxonomy_dir=os.path.abspath(taxonomy_dir), taxpasta_add_name=True,
                                   taxpasta_add_rank=True, taxpasta_add_lineage=True, taxpasta_add_ranklineage=True)
-                if kind == "long":
-                    skip = sorted({"bracken", "ganon", "kmcp"} & set(dbk["tool"].str.lower()))
-                    if skip:
-                        notes.append(f"taxprofiler_long: {', '.join(skip)} do not run on nanopore reads (taxprofiler docs)")
                 write(d, sheet, params, "taxprofiler")
             if not taxonomy_dir:
                 notes.append("taxprofiler: no --taxonomy-dir (NCBI taxdump), so taxpasta tables will have taxonomy IDs only; "

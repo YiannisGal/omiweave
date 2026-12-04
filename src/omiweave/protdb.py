@@ -150,6 +150,7 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
 
     rows, maps = [], []
     shared_listed: set[str] = set()
+    also_in: dict[str, list[str]] = {}       # identical proteins of other bins/assemblies of the sample (ST-032 N4)
     pooled_seen: set[bytes] = set()
     pooled = open(os.path.join(outdir, "all_samples.fasta"), "w", encoding="utf-8")
     for sample, files in per_sample.items():
@@ -165,9 +166,12 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
                     orig = head.split()[0]
                     if h in seen:
                         counts["duplicates"] += 1
+                        if source.startswith("mag") and seen[h].startswith(f"{sample}_") and \
+                                not seen[h].startswith(f"{sample}_{tag}_") and tag not in also_in.get(seen[h], []):
+                            also_in.setdefault(seen[h], []).append(tag)
                         continue
                     if source == "contaminant":
-                        acc = "CONTAM_" + orig.replace("|", "_")
+                        acc = "CONTAM_" + orig.replace("|", "_").strip("_")     # >sp|ALBU_BOVIN| (ST-032 N5)
                     elif source.startswith("mag"):
                         acc = f"{sample}_{tag}_{orig}"
                     else:
@@ -196,8 +200,9 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
     summary.loc[len(summary)] = {"sample": "all_samples (pooled)", "proteins": len(pooled_seen),
                                  "size_MB": round(os.path.getsize(os.path.join(outdir, "all_samples.fasta")) / 1e6, 1)}
     summary.to_csv(os.path.join(outdir, "database_summary.tsv"), sep="\t", index=False)
-    pd.DataFrame(maps, columns=["accession", "sample", "source", "mag_or_bin", "original_id", "sequence_md5"]) \
-        .to_csv(os.path.join(outdir, "protein_map.tsv"), sep="\t", index=False)
+    pmap = pd.DataFrame(maps, columns=["accession", "sample", "source", "mag_or_bin", "original_id", "sequence_md5"])
+    pmap["also_in"] = pmap["accession"].map(lambda a: ";".join(also_in.get(a, [])))
+    pmap.to_csv(os.path.join(outdir, "protein_map.tsv"), sep="\t", index=False)
     return summary
 
 

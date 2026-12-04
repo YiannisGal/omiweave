@@ -88,7 +88,7 @@ Metaproteome: build the search database* in the app) writes one database per sam
 sample's own assembly (`Annotation/Prodigal/<assembler>/<sample>/<assembler>-<sample>_prodigal.faa.gz` in mag 5.5, all contigs; recommended) or on its MAGs
 (`Annotation/Prokka/<assembler>/<bin>/*.faa`), plus shared proteomes (UniProt, own FASTA) and the cRAP contaminants
 (`CONTAM_` prefix). `--uniprot` takes a proteome ID or any UniProtKB query; add `AND reviewed:true` for Swiss-Prot only (e.g. `organism_id:9606 AND reviewed:true`: about 20 000 instead of 83 000 human proteins). Identical sequences are written once; `all_samples.fasta` pools all samples; `protein_map.tsv` says
-which sample, source and MAG every protein comes from; `database_summary.tsv` counts them and warns above 2 million
+which sample, source and MAG every protein comes from (`also_in`: other bins with the identical protein); `database_summary.tsv` counts them and warns above 2 million
 proteins. Decoys are left to the search engine (quantms `--add_decoys`). quantms searches one database per run: the
 pooled one for a single run, or one run per sample with its own database. `omiweave auto` builds these databases from
 the assemblies whenever its mag run finishes (`<out>/protein_db/`).

@@ -306,6 +306,7 @@ def test_setup_checklist_and_installs(tmp_path, monkeypatch):
     from omiweave import tools
     monkeypatch.setenv("OMIWEAVE_HOME", str(tmp_path / "ow"))
     monkeypatch.setenv("OMIWEAVE_INSTALL_DRYRUN", "1")
+    monkeypatch.setenv("NXF_HOME", str(tmp_path / "nxf"))         # not the machine's own pipelines (ST-032 N2)
     monkeypatch.setenv("PATH", "/usr/bin:/bin")                    # no nextflow or conda from the system
     for f in ("_docker", "_singularity", "_conda"):                # a computer without any engine (CI has Docker)
         monkeypatch.setattr(tools, f, lambda: (False, "not installed"))

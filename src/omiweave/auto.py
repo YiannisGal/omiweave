@@ -324,7 +324,12 @@ def watch(inbox: str, samples: str, outdir: str, *, data: str = "metagenome", pl
         after_failure = state.get("failed_seen") == seen       # unchanged since a failed run: wait for a change/READY
         ready = "READY" in snap
         if ready or (quiet and not after_failure and (new or (table_changed and state.get("left_out")))):
-            log(f"{_now()} {len(new)} new or changed file(s) in {inbox}" + (" (READY)" if ready else "") + ": running")
+            why = [f"{len(new)} new or changed file(s) in {inbox}"] if new else []
+            if table_changed and state.get("left_out"):
+                why.append(f"sample table changed (waiting for {', '.join(state['left_out'])})")   # ST-032 N3
+            if ready:
+                why.append("READY")
+            log(f"{_now()} {'; '.join(why) or 'run'}: running")
             reads = inbox_reads(inbox, data, platform, outdir)
             reads, used, left_out = _known_samples(reads, samples, outdir, log)
             state["samples_mtime_run"] = st_mtime

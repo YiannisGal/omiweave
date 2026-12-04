@@ -1282,9 +1282,25 @@ def test_prepare_nfcore_runs(tmp_path):
     assert list(ts.columns) == ["sample", "run_accession", "instrument_platform", "fastq_1", "fastq_2", "fasta"]
     tl = pd.read_csv(out / "taxprofiler_long/samplesheet.csv", keep_default_na=False)
     assert list(tl.instrument_platform) == ["OXFORD_NANOPORE"] and tl.fastq_2[0] == ""
-    assert "run_bracken: true" in (out / "taxprofiler_long/params.yaml").read_text()
-    assert "run_kraken2: true" in (out / "taxprofiler_long/params.yaml").read_text()   # Bracken needs Kraken2 (ST-029)
-    assert any("bracken do not run on nanopore" in n for n in notes)
+    assert "run_bracken: true" in (out / "taxprofiler_short/params.yaml").read_text()
+    assert "run_kraken2: true" in (out / "taxprofiler_short/params.yaml").read_text()  # Bracken needs Kraken2 (ST-029)
+    lp = (out / "taxprofiler_long/params.yaml").read_text()
+    assert "run_kraken2: true" in lp and "run_bracken" not in lp                        # no Bracken on long reads
+    assert list(pd.read_csv(out / "taxprofiler_long/databases.csv")["tool"]) == ["kraken2"]
+    # a Bracken-only sheet (the setup download): the long run gets Kraken2 on the same database (ST-032 N1)
+    pd.DataFrame({"tool": ["bracken"], "db_name": ["k2std8"], "db_params": [";-r 150"], "db_path": ["/db/k2.tar.gz"]}) \
+        .to_csv(tmp_path / "db_b.csv", index=False)
+    notes_b = prepare(str(tmp_path / "reads.tsv"), str(tmp_path / "runs_b"), str(tmp_path / "s.tsv"),
+                      str(tmp_path / "db_b.csv"), "GTGYCAGCMGCCGCGGTAA", "GGACTACNVGGGTWTCTAAT")
+    lb = pd.read_csv(tmp_path / "runs_b/taxprofiler_long/databases.csv", keep_default_na=False)
+    assert lb.to_dict("records") == [{"tool": "kraken2", "db_name": "k2std8", "db_params": "", "db_path": "/db/k2.tar.gz"}]
+    assert list(pd.read_csv(tmp_path / "runs_b/taxprofiler_short/databases.csv")["tool"]) == ["bracken"]
+    assert any("Kraken2 is used on the same database" in n for n in notes_b)
+    pd.DataFrame({"tool": ["ganon"], "db_name": ["g"], "db_params": [""], "db_path": ["/db/g"]}) \
+        .to_csv(tmp_path / "db_g.csv", index=False)
+    notes_g = prepare(str(tmp_path / "reads.tsv"), str(tmp_path / "runs_g"), str(tmp_path / "s.tsv"),
+                      str(tmp_path / "db_g.csv"), "GTGYCAGCMGCCGCGGTAA", "GGACTACNVGGGTWTCTAAT")
+    assert not (tmp_path / "runs_g/taxprofiler_long").exists() and any("taxprofiler_long left out" in n for n in notes_g)
     m = pd.read_csv(out / "mag/samplesheet.csv", keep_default_na=False)
     assert list(m.columns) == ["sample", "run", "group", "short_reads_1", "short_reads_2", "long_reads",
                                "short_reads_platform", "long_reads_platform"]
@@ -1651,8 +1667,9 @@ def test_protein_databases_per_sample(tmp_path):
         with gzip.open(res / "Annotation/Prodigal" / files[smp], "wt") as fh:
             for i, q in enumerate(seqs):
                 fh.write(f">k141_{i}_1 # 1 # 300 # 1\n{q}\n")
-    for b, seqs in {"MEGAHIT-MetaBAT2-S1.1": ["MKLV"], "MEGAHIT-MetaBAT2-S2.4": ["MPPP"]}.items():
-        d = res / "Annotation/Prokka/MEGAHIT" / b
+    for b, seqs in {"MEGAHIT-MetaBAT2-S1.1": ["MKLV"], "MEGAHIT-MetaBAT2-S2.4": ["MPPP"],
+                    "SPAdes-MetaBAT2-S1.2": ["MKLV"]}.items():         # same protein in a bin of another assembly
+        d = res / "Annotation/Prokka" / b.split("-")[0] / b
         d.mkdir(parents=True)
         (d / f"{b}.faa").write_text("".join(f">PROKKA_{i:05d} hypothetical\n{q}\n" for i, q in enumerate(seqs)))
     d = res / "Annotation/Prokka/MEGAHIT/MEGAHIT-CONCOCT-S2_0"            # CONCOCT bins end in _<n> (ST-030 G2)
@@ -1660,25 +1677,26 @@ def test_protein_databases_per_sample(tmp_path):
     (d / "MEGAHIT-CONCOCT-S2_0.faa").write_text(">PROKKA_00001 x\nMCCC\n")
     (d / "MEGAHIT-CONCOCT-S2_0.tmp.123.faa").write_text(">tmp\nMTMP\n")  # Prokka leftovers are skipped (G5)
     (tmp_path / "host.fasta").write_text(">sp|P1|HOST human protein\nMHOST\n>sp|P2|DUP\nMSHARED\n")
-    (tmp_path / "crap.fasta").write_text(">sp|P00761|TRYP_PIG Trypsin\nMTRYP\n")
+    (tmp_path / "crap.fasta").write_text(">sp|P00761|TRYP_PIG Trypsin\nMTRYP\n>sp|ALBU_BOVIN|\nMALB\n")
     out = tmp_path / "db"
     summ = build(str(out), mag_results=str(res), shared=[str(tmp_path / "host.fasta")],
                  contaminants=str(tmp_path / "crap.fasta"))
     s1 = dict(read_fasta(str(out / "S1.fasta")))
-    assert len(s1) == 5 and "MKLV" in s1.values()                    # 3 own + MHOST + trypsin; MSHARED once
+    assert len(s1) == 6 and "MKLV" in s1.values()                    # 3 own + MHOST + 2 cRAP; MSHARED once
     assert any(k.startswith("S1_MEGAHIT-S1_k141_0_1") for k in s1) and any(k.startswith("CONTAM_") for k in s1)
     row = summ.set_index("sample").loc["S1"]
-    assert (row["from the sample"], row["shared"], row["contaminants"], row["identical sequences merged"]) == (3, 1, 1, 1)
+    assert (row["from the sample"], row["shared"], row["contaminants"], row["identical sequences merged"]) == (3, 1, 2, 1)
     pooled = list(read_fasta(str(out / "all_samples.fasta")))
-    assert len(pooled) == len({q for _, q in pooled}) == 6               # MKLV MAAA MSHARED MPPP MHOST MTRYP
+    assert len(pooled) == len({q for _, q in pooled}) == 7               # MKLV MAAA MSHARED MPPP MHOST MTRYP MALB
     m = pd.read_csv(out / "protein_map.tsv", sep="\t")
     assert set(m["source"]) == {"mag_assembly", "user", "contaminant"}
     assert set(m.loc[m["source"] == "mag_assembly", "sample"]) == {"S1", "S2"}
     assert set(m.loc[m["source"] != "mag_assembly", "sample"]) == {"*"}           # shared rows listed once (G3)
-    assert m["accession"].is_unique
+    assert m["accession"].is_unique and not any(a.endswith("_") for a in m["accession"])   # N5
     b = build(str(tmp_path / "db_bins"), mag_results=str(res), mag_source="bins", contaminants=False)
     mb = pd.read_csv(tmp_path / "db_bins/protein_map.tsv", sep="\t")
     assert set(mb["mag_or_bin"]) == {"MEGAHIT-MetaBAT2-S1.1", "MEGAHIT-MetaBAT2-S2.4", "MEGAHIT-CONCOCT-S2_0"}
+    assert mb.set_index("mag_or_bin").loc["MEGAHIT-MetaBAT2-S1.1", "also_in"] == "SPAdes-MetaBAT2-S1.2"   # N4
     assert set(b["sample"]) - {"all_samples (pooled)"} == {"S1", "S2"} and "MTMP" not in dict(read_fasta(str(tmp_path / "db_bins/S2.fasta"))).values()
     with pytest.raises(ValueError, match="no proteins for these samples"):
         build(str(tmp_path / "x"), mag_results=str(res), samples=["S9"], contaminants=False)
