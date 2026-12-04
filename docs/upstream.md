@@ -11,9 +11,9 @@ OmiWeave starts where read processing ends (D-001). Each row is one **layer** in
 | MAG abundance + quality + taxonomy | ONT (ont-mag-workflow), Illumina or hybrid (nf-core/mag) | CoverM, CheckM2, GTDB-Tk | `coverm genome` table, `quality_report.tsv`, `gtdbtk.*.summary.tsv` | `coverm` (+`checkm2`, `gtdbtk`) | DNA / mag / genome |
 | MAG functions | any | DRAM, KofamScan | DRAM `annotations.tsv` or a KO × genome count matrix → derived `<layer>_ko` | `genome_functions:` (alias `dram:`) on the MAG layer | DNA / mag / function |
 | Metagenome functions | any | HUMAnN, eggNOG/KofamScan + counts | KO/pathway table | `humann` / `ko_table` | DNA / metagenome / function |
-| Metatranscriptome | Illumina, ONT cDNA | nf-core/metatdenovo, SqueezeMeta, HUMAnN | gene counts + gene→KO, or KO table | `featurecounts`/`salmon` + `feature_annotation` + `aggregate_by: KO`, or `humann` | RNA / metatranscriptome / function |
+| Metatranscriptome | Illumina, ONT cDNA | nf-core/metatdenovo, SqueezeMeta, HUMAnN | metatdenovo `summary_tables/<assembly>.<set>.counts.tsv.gz` (+ `overall_stats`); gene counts + gene→KO, or KO table | `metatdenovo`, or `featurecounts`/`salmon` + `feature_annotation` + `aggregate_by: KO`, or `humann` | RNA / metatranscriptome / gene or function |
 | Isolate / single-species transcriptome | any | nf-core/rnaseq | featureCounts / Salmon | `featurecounts` / `salmon` | RNA / transcriptome / gene |
-| Metaproteome / proteome | MS | MaxQuant, FragPipe, quantms | `proteinGroups.txt` / `combined_protein.tsv` (+ protein→KO) | `maxquant` / `fragpipe` | protein / metaproteome / function |
+| Metaproteome / proteome | MS | MaxQuant, FragPipe, nf-core/quantms | `proteinGroups.txt` / `combined_protein.tsv` / quantms `proteomicslfq/*_openms.mzTab` (+ OpenMS design) (+ protein→KO) | `maxquant` / `fragpipe` / `mztab` | protein / metaproteome / protein |
 | Metabolome | MS/NMR | any | feature table | `metabolite_table` | metabolite / metabolome / metabolite |
 | Isolates | — | culturomics + genome QC | isolate table (`isolate_id`, `taxonomy`, optional `linked_mag`, `best_otu`) | `isolates:` key | — |
 | Environment | — | — | sample table columns | `samples:` + `environment:` | — |
@@ -21,10 +21,10 @@ OmiWeave starts where read processing ends (D-001). Each row is one **layer** in
 **Finding the layers automatically:** `omiweave scan <results folder>` (or *Add layers from a pipeline
 results folder* in the app) looks for the documented outputs of nf-core/ampliseq
 (`qiime2/abundance_tables/feature-table.tsv`, `qiime2/taxonomy/taxonomy.tsv`, `qiime2/phylogenetic_tree/tree.nwk`,
-or `dada2/ASV_table.tsv` + `dada2/ASV_tax.<db>.tsv`), nf-core/taxprofiler
-(`bracken/<db>/bracken_<db>_combined_reports.txt`, `metaphlan/metaphlan_<db>_combined_reports.txt`, and `taxpasta/<tool>_<db>.tsv` for the other profilers, e.g. Kraken2, Kaiju, Centrifuge, mOTUs, KMCP, ganon; format `taxpasta`), nf-core/mag
+or `dada2/ASV_table.tsv`; taxonomy from QIIME 2 if it ran, otherwise DADA2's `dada2/ASV_tax_species.<db>.tsv` or `ASV_tax.<db>.tsv`, which use the same ASV IDs), nf-core/taxprofiler
+(`bracken/<db>/bracken_<db>_combined_reports.txt`, `metaphlan/metaphlan_<db>_combined_reports.txt`, and `taxpasta/<tool>_<db>.tsv` for the other profilers, e.g. Kraken2, Kaiju, Centrifuge, mOTUs, KMCP, ganon; format `taxpasta`; `sylph/sylph_<db>_combined_reports.tsv`, read as MetaPhlAn with read-file columns mapped to samples through the samplesheet; `melon/<db>/<sample>_<db>/*.tsv`, format `melon`), nf-core/mag
 (`GenomeBinning/depths/bins/bin_depths_summary.tsv`, `GenomeBinning/QC/checkm2_summary.tsv`,
-`Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
+`Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), nf-core/metatdenovo (`summary_tables/<assembly>.locus_consolidate.counts.tsv.gz`, else the ORF caller's table, + `overall_stats`; format `metatdenovo`; samples merged from several runs, written as `<sample>_1`, are renamed back), nf-core/quantms (`proteomicslfq/*_openms.mzTab` with the experimental design from `pipeline_info/`; format `mztab`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
 joined tables, and recognises other tables by their content. With `-w <folder>` it writes a project file; the sample
 table is `-s samples.tsv`, or, if not given, taken from the run itself: the nf-core run parameters
 (`pipeline_info/params_*.json`) point to the samplesheet and, for nf-core/ampliseq, to the `--metadata` table (ID
@@ -43,7 +43,7 @@ taxprofiler 2.0.1 and mag 5.5.0. The reads table has one row per FASTQ file or p
 | `platform` | `illumina`, `ont`, `ont_hq`, `pacbio_hifi`, `pacbio_clr`, `iontorrent`, `bgiseq`/`dnbseq`, `element` |
 | `fastq_1`, `fastq_2` | gzipped reads; `fastq_2` only for paired short reads; paths relative to the table are allowed |
 | `run` | optional; several files of one sample need different run IDs (merged by the pipelines) |
-| `group` | optional; nf-core/mag co-binning group (default: all samples in group 0) |
+| `group` | optional; nf-core/mag co-binning group (default: samples with the same short/long platforms form one group) |
 
 - ampliseq: one platform and one read layout per run; `--sequencing_type` is set from the platform; primers are
   required (or `--skip-cutadapt`); `--metadata` is the sample table when it has a non-numeric column with
@@ -56,7 +56,7 @@ taxprofiler 2.0.1 and mag 5.5.0. The reads table has one row per FASTQ file or p
   group). Sample IDs made only of digits are rejected by mag's schema: rename them (e.g. `S2611`).
 - Each `run.sh` runs `nextflow run nf-core/<pipeline> -r <version> -profile ${PROFILE:-docker} -params-file
   params.yaml -resume "$@"` (extra Nextflow options pass through, e.g. `-c resources.config`), then
-  `omiweave scan results -s ../samples.tsv -w project`.
+  `omiweave scan results -s samples.tsv -w project` (`samples.tsv` in the run folder holds only that run's samples).
 
 **Hybrid and mixed read types:** a hybrid MAG set is one layer with `read_type: hybrid`.
 The same samples sequenced on two platforms are two layers; `method_comparison` then quantifies
@@ -64,3 +64,14 @@ how they differ at a shared rank.
 
 **Making function layers comparable across DNA, RNA and protein:** annotate all three to the same
 identifiers (KEGG KO recommended) so `activity` can compute RNA/DNA and protein/RNA ratios.
+
+**Practical notes from the test runs (ST-022, ST-024):**
+- ampliseq: DADA2 taxonomy assignment needs about 20 GB RAM with the default reference; with less it runs for hours.
+- mag: give decimal parameters (e.g. `gtdbtk_min_completeness`) in `params.yaml` or a `-c` config, not on the command
+  line (mag 5.5.0 compares them as text). On test-size data mag fails on empty assemblies and tiny bins; its own
+  `test_hybrid` profile adds `--skip_flye --skip_metamdbg --skip_comebin --skip_gtdbtk`. Real data normally need none.
+- quantms: the current nf-core release (1.2.0, 2023) runs only with Nextflow < 24 (`NXF_VER=23.10.1 nextflow run …`).
+  It writes no MSstats protein table; OmiWeave reads the protein abundances from the mzTab file. `prepare` does not
+  write quantms runs yet.
+- metatdenovo: the ORF counts carry no function until eggNOG/KOfam tables are imported (not yet: their layout was not in
+  the test output). Analyses run at ORF level.

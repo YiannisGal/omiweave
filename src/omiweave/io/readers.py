@@ -100,6 +100,9 @@ def _attach_taxonomy(var: pd.DataFrame, taxonomy: str | None) -> pd.DataFrame:
     t = t.set_index(t.columns[0])
     t.index = t.index.astype(str)
     tax = taxonomy_table(t)
+    if not len(var.index.intersection(tax.index)):
+        raise ValueError(f"{taxonomy}: none of its feature IDs is in the table (first table ID: {var.index[0]}, "
+                         f"first taxonomy ID: {tax.index[0] if len(tax) else '-'})")
     var = var.drop(columns=[c for c in RANKS if c in var.columns])
     return var.join(tax, how="left")
 
@@ -575,6 +578,148 @@ def read_dram_genomes(table: str, **_) -> pd.DataFrame:
     return out
 
 
+def read_melon(table, db: str | None = None, keep_samples=None, **_) -> Imported:
+    """nf-core/taxprofiler melon output: one table per sample in melon/<db>/<sample>_<db>/<file>.tsv with rank columns
+    (superkingdom … species), `copy` (estimated genome copies), `abundance` (relative) and `identity`. The sample is the
+    folder name without `_<db>`. Values: relative abundance (melon estimates genome copies from marker genes)."""
+    files = [table] if isinstance(table, str) else list(table)
+    cols, tax_rows = {}, {}
+    for f in files:
+        smp = os.path.basename(os.path.dirname(f))
+        if db and smp.endswith(f"_{db}"):
+            smp = smp[: -len(db) - 1]
+        if keep_samples is not None and smp not in keep_samples:
+            continue
+        df = _read_table(f)
+        if "abundance" not in df.columns:
+            raise ValueError(f"{f}: no 'abundance' column; not a melon profile")
+        tax = taxonomy_from_columns(df)
+        if tax is None:
+            raise ValueError(f"{f}: no rank columns; not a melon profile")
+        deepest = [r for r in RANKS if tax[r].notna().any()]
+        labels = label_at_rank(tax, deepest[-1]) if deepest else pd.Series(UNASSIGNED, index=df.index)
+        v = pd.to_numeric(df["abundance"], errors="coerce").fillna(0)
+        v.index = labels.values
+        v = v.groupby(level=0).sum()
+        cols[smp] = cols[smp].add(v, fill_value=0) if smp in cols else v
+        tax.index = labels.values
+        for k, row in tax[~tax.index.duplicated()].iterrows():
+            tax_rows.setdefault(k, row)
+    if not cols:
+        raise EmptyLayer("melon: no per-sample tables for the samples of the sample table")
+    values = pd.DataFrame(cols).fillna(0.0)
+    if values.empty or not (values.to_numpy() > 0).any():
+        raise EmptyLayer("melon: no classified reads in any sample")
+    var = pd.DataFrame(tax_rows).T.reindex(values.index)
+    var.loc[var.index == UNASSIGNED, :] = None
+    return Imported(values, var, "relative", [f"melon: {len(cols)} per-sample tables combined; relative abundances."])
+
+
+def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **_) -> Imported:
+    """nf-core/metatdenovo summary counts `summary_tables/<assembly>.<set>.counts.tsv.gz` (set = ORF caller,
+    locus_consolidate or protein_consolidate_<id>). The table is long (orf, sample, count, tpm; zeros omitted) and is
+    pivoted to ORF × sample on `count`, missing = 0 (ST-024 M2). `stats` = `<assembly>.<set>.overall_stats.tsv.gz`
+    gives per-sample reads after trimming and the reads assigned to ORFs."""
+    df = _read_table(table, dtype={"orf": str, "sample": str})
+    need = {"orf", "sample", "count"}
+    if not need <= set(df.columns):
+        raise ValueError(f"{table}: needs the columns orf, sample, count (metatdenovo summary counts)")
+    if keep_samples is not None:
+        df = df[df["sample"].isin(keep_samples)]
+    if df.empty:
+        raise EmptyLayer(f"{table}: no counts for the samples of the sample table")
+    values = df.pivot_table(index="orf", columns="sample", values="count", aggfunc="sum", fill_value=0).astype(float)
+    values.columns = [str(c) for c in values.columns]
+    values.columns.name = None
+    ann = [c for c in ["chr", "length", "callers", "n_loci"] if c in df.columns]
+    var = df.drop_duplicates("orf").set_index("orf")[ann].reindex(values.index)
+    var = var.rename(columns={"chr": "contig"})
+    notes = [f"metatdenovo counts ({os.path.basename(table)}): long table pivoted to {values.shape[0]} ORFs × "
+             f"{values.shape[1]} samples; ORFs without reads in a sample are 0. Features are ORFs: without a "
+             "function annotation they are not comparable across assemblies."]
+    info = None
+    if stats:
+        st = _read_table(stats, dtype={"sample": str}).set_index("sample")
+        last = st.columns[-1]                    # named after the feature set: reads assigned to ORFs (ST-024 M3)
+        cols = {c: c for c in ["n_post_trimming", "n_non_contaminated", "idxs_n_mapped"] if c in st.columns}
+        info = st[list(cols)].assign(reads_assigned=st[last]).reindex(values.columns)
+        if "n_post_trimming" in info:
+            share = (info["reads_assigned"] / info["n_post_trimming"]).dropna()
+            if len(share):
+                notes.append(f"Reads assigned to ORFs: {share.median():.0%} of trimmed reads per sample (median; "
+                             f"range {share.min():.0%}–{share.max():.0%}).")
+    return Imported(values, var, "counts", notes, info)
+
+
+def _mztab_sections(path: str) -> tuple[dict, list[str], list[list[str]]]:
+    mtd, header, rows = {}, [], []
+    with _open_text(path) as fh:
+        for ln in fh:
+            parts = ln.rstrip("\n").split("\t")
+            if parts[0] == "MTD" and len(parts) >= 3:
+                mtd[parts[1]] = parts[2]
+            elif parts[0] == "PRH":
+                header = parts[1:]
+            elif parts[0] == "PRT":
+                rows.append(parts[1:])
+    return mtd, header, rows
+
+
+def read_mztab(table: str, design: str | None = None, keep_samples=None, **_) -> Imported:
+    """Protein abundances from the PRT section of an mzTab 1.0 file (nf-core/quantms proteomicsLFQ:
+    `proteomicslfq/*_openms.mzTab`). One column per assay (`protein_abundance_assay[i]`); assays are named by the
+    experimental design's `Sample` (OpenMS design: Spectra_Filepath → Sample) when `design` is given, else
+    `assay_<i>`. Rows `protein_details` (no abundances) and decoys are dropped; 0 and null = not quantified (missing)."""
+    mtd, header, rows = _mztab_sections(table)
+    if not header or not rows:
+        raise ValueError(f"{table}: no protein (PRH/PRT) section; not an mzTab protein table")
+    df = pd.DataFrame([r + [""] * (len(header) - len(r)) for r in rows], columns=header)
+    n0 = len(df)
+    notes = []
+    if "opt_global_result_type" in df.columns:
+        df = df[df["opt_global_result_type"] != "protein_details"]
+    decoy = [c for c in df.columns if "decoy" in c.lower()]
+    if decoy:
+        df = df[pd.to_numeric(df[decoy[0]], errors="coerce").fillna(0) != 1]
+    df = df[~df["accession"].str.contains(r"(?:^|\|)(?:DECOY_|rev_)|_rev\b", regex=True)]
+    acols = sorted([c for c in df.columns if re.fullmatch(r"protein_abundance_assay\[\d+\]", c)],
+                   key=lambda c: int(re.search(r"\d+", c).group()))
+    if not acols:
+        raise ValueError(f"{table}: no protein_abundance_assay[i] columns")
+    names = {}
+    if design:                                   # OpenMS experimental design: file table, blank line, sample table
+        with _open_text(design) as fh:
+            block = fh.read().split("\n\n")[0]
+        d = pd.read_csv(io.StringIO(block), sep="\t", dtype=str)
+        f2s = dict(zip(d["Spectra_Filepath"].map(lambda x: os.path.basename(str(x))), d["Sample"]))
+        loc = {k.split("-")[0]: os.path.basename(v.replace("file://", "")) for k, v in mtd.items()
+               if k.endswith("-location") and k.startswith("ms_run")}
+        for c in acols:
+            i = re.search(r"\d+", c).group()
+            runs = [r.strip() for r in mtd.get(f"assay[{i}]-ms_run_ref", "").split(",") if r.strip()]
+            smp = {f2s.get(loc.get(r)) for r in runs} - {None}
+            if len(smp) == 1:
+                names[c] = str(smp.pop())
+    if len(names) < len(acols):
+        if design:
+            notes.append(f"{len(acols) - len(names)} assay(s) not found in the design: named assay_<i>.")
+        names.update({c: f"assay_{re.search(r'\d+', c).group()}" for c in acols if c not in names})
+    df = df.drop_duplicates("accession").set_index("accession")
+    values = df[acols].replace({"null": np.nan, "": np.nan}).apply(pd.to_numeric, errors="coerce")
+    values = values.where(values > 0)            # 0 = not quantified (missing, not absent)
+    values.columns = [names[c] for c in acols]
+    values = values[values.notna().any(axis=1)]
+    if keep_samples is not None:
+        values = values[[c for c in values.columns if c in keep_samples]]
+    if values.empty:
+        raise EmptyLayer(f"{table}: no quantified proteins")
+    ann = [c for c in ["description", "ambiguity_members", "opt_global_nr_found_peptides"] if c in df.columns]
+    var = df.loc[values.index, ann].rename(columns={"opt_global_nr_found_peptides": "n_peptides"})
+    notes.append(f"mzTab: {len(values)} quantified proteins kept of {n0} PRT rows (protein_details rows and decoys "
+                 "removed); 0/null = not quantified (missing).")
+    return Imported(values, var, "intensity", notes)
+
+
 READERS = {
     "feature_table": read_feature_table,
     "otu_table": read_feature_table,
@@ -582,6 +727,9 @@ READERS = {
     "gene_table": read_feature_table,
     "metabolite_table": read_feature_table,
     "emu": read_emu,
+    "melon": read_melon,
+    "metatdenovo": read_metatdenovo,
+    "mztab": read_mztab,
     "ont16s": read_emu,
     "bracken": read_bracken,
     "metaphlan": read_metaphlan,

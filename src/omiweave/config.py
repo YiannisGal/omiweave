@@ -38,7 +38,7 @@ DEFAULT_ANALYSIS = {
 }
 
 PATH_KEYS = {"table", "taxonomy", "tree", "sample_map", "feature_annotation", "checkm2", "gtdbtk", "dram",
-             "genome_functions", "feature_map"}
+             "genome_functions", "feature_map", "busco", "stats", "design"}
 # Values that may be a list of files (or glob patterns): per-sample outputs, GTDB-Tk bac120 + ar53, ...
 LIST_KEYS = {"table", "checkm2", "gtdbtk"}
 

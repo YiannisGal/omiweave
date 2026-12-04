@@ -108,6 +108,11 @@ def _apply_sample_map(values: pd.DataFrame, lay: LayerConfig, report: list[str])
         n = sum(a != b for a, b in zip(values.columns, new))
         values = values.set_axis(new, axis=1)
         report.append(f"{lay.name}: removed the suffix {', '.join(map(repr, suffixes))} from {n} sample name(s)")
+    rename = lay.options.get("sample_rename")
+    if rename:                       # {name in file: sample ID}, e.g. read file -> sample (written by scan)
+        n = sum(c in rename for c in values.columns)
+        values = values.rename(columns={k: str(v) for k, v in rename.items()})
+        report.append(f"{lay.name}: renamed {n} sample name(s) via sample_rename")
     if lay.sample_map:
         m = pd.read_csv(lay.sample_map, sep=None, engine="python", dtype=str)
         mapping = dict(zip(m.iloc[:, 0], m.iloc[:, 1]))
@@ -131,6 +136,8 @@ def _names_in_file(sample_ids: pd.Index, lay: LayerConfig) -> set[str]:
         if any(str(s).startswith("re:") for s in suf):
             return None                                     # cannot list the names: read every sample column
         keep |= {k + s for k in list(keep) for s in suf}
+    if lay.options.get("sample_rename"):
+        return None                                         # names in the file are not derived from the IDs
     if lay.sample_map:
         m = pd.read_csv(lay.sample_map, sep=None, engine="python", dtype=str)
         keep |= {a for a, b in zip(m.iloc[:, 0], m.iloc[:, 1]) if b in keep}

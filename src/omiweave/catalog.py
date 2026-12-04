@@ -84,6 +84,16 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
         "taxonomy_id\t2611_db1.kraken2\t2612_db1.kraken2\n562\t120\t4",
         {"platform": ["Illumina", "ONT", "PacBio", "other"], "read_type": ["short", "long"]}),
     DataType(
+        "melon", "Long-read profile (melon / nf-core/taxprofiler)", "melon (nf-core/taxprofiler, Nanopore/PacBio reads)",
+        "melon",
+        "Relative abundance of species per sample from marker genes in long reads; one table per sample "
+        "(melon/<db>/<sample>_<db>/<file>.tsv). Give all of them; the sample is the folder name.",
+        dict(assay="metagenome", omic="DNA", feature_type="taxon", platform="ONT", read_type="long", marker="shotgun"),
+        (FileSlot(_TABLE, "melon tables (one per sample)", True, multiple=True),),
+        "superkingdom\tphylum\tclass\torder\tfamily\tgenus\tspecies\tcopy\tabundance\tidentity\n"
+        "Bacteria\tBacillota\tBacilli\tLactobacillales\tStreptococcaceae\tStreptococcus\tStreptococcus mitis\t12.1\t0.4\t0.97",
+        {"platform": ["ONT", "PacBio", "other"], "read_type": ["long"]}),
+    DataType(
         "metaphlan", "Shotgun read profile (MetaPhlAn)", "MetaPhlAn 2–4 (merge_metaphlan_tables.py), bioBakery", "metaphlan",
         "Relative abundance (%) of species per sample from marker genes in shotgun reads.",
         dict(assay="metagenome", omic="DNA", feature_type="taxon", platform="Illumina", read_type="short", marker="shotgun"),
@@ -145,6 +155,15 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
                   "Two or more columns; the column to sum by is set under 'aggregate by'.")),
         "# Program:featureCounts v2.0.6\nGeneid\tChr\tStart\tEnd\tStrand\tLength\tS01.bam\ncontig_1_1\tc1\t1\t900\t+\t900\t44"),
     DataType(
+        "metatdenovo", "Metatranscriptome (nf-core/metatdenovo)", "nf-core/metatdenovo summary counts", "metatdenovo",
+        "Reads per ORF and sample from metatdenovo's de novo assembly (summary_tables/<assembly>.<set>.counts.tsv.gz, "
+        "long format). With an ORF → function table the ORFs are summed per function.",
+        dict(assay="metatranscriptome", omic="RNA", feature_type="gene", platform="Illumina", read_type="short"),
+        (FileSlot(_TABLE, "summary_tables/<assembly>.<set>.counts.tsv.gz", True),
+         FileSlot("stats", "overall_stats.tsv.gz (optional: reads per sample)", False),
+         FileSlot("feature_annotation", "ORF → function table (optional)", False)),
+        "orf\tchr\tstart\tend\tstrand\tlength\tsample\tcount\ttpm\nk141_440_1\tk141_440\t3\t1046\t+\t1044\tS01\t51\t509.05"),
+    DataType(
         "salmon", "Metatranscriptome (Salmon)", "Salmon quant", "salmon",
         "Reads per transcript or gene per sample (NumReads of quant.sf).",
         dict(assay="metatranscriptome", omic="RNA", feature_type="gene", platform="Illumina", read_type="short"),
@@ -156,6 +175,13 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
         (FileSlot(_TABLE, "proteinGroups.txt", True),
          FileSlot("feature_annotation", "Protein → function table (e.g. protein, KO)", False)),
         "Protein IDs\tProtein names\tReverse\tPotential contaminant\tLFQ intensity S01\nP12345\tGroEL\t\t\t2.3E+08"),
+    DataType(
+        "mztab", "Metaproteome (mzTab, nf-core/quantms)", "nf-core/quantms proteomicsLFQ, OpenMS, any mzTab 1.0", "mztab",
+        "Protein abundances per assay from the PRT section of an mzTab file. Zeros and nulls are treated as missing.",
+        dict(assay="metaproteome", omic="protein", feature_type="protein", platform="MS", read_type="none"),
+        (FileSlot(_TABLE, "mzTab file (*.mzTab)", True),
+         FileSlot("design", "OpenMS experimental design (optional: names assays by Sample)", False)),
+        "MTD\tmzTab-version\t1.0.0\nPRH\taccession\t…\tprotein_abundance_assay[1]\nPRT\tP02769\t…\t1.8e08"),
     DataType(
         "fragpipe", "Metaproteome (FragPipe)", "FragPipe / IonQuant combined_protein.tsv", "fragpipe",
         "Protein intensities per sample (MaxLFQ). Zeros are treated as missing.",
@@ -212,6 +238,10 @@ def detect(path: str) -> tuple[str | None, str]:
     text = "\n".join(lines)
     header = next((ln for ln in lines if ln and not ln.startswith("##")), "")
     low = header.lower()
+    if lines and lines[0].startswith("MTD\t") or any(ln.startswith("PRH\t") for ln in lines):
+        return "mztab", "mzTab sections (MTD / PRH / PRT)"
+    if low.startswith("orf\tchr\tstart\tend\tstrand\tlength\tsample\tcount"):
+        return "metatdenovo", "metatdenovo summary counts (orf, chr, …, sample, count, tpm)"
     if "featureCounts" in text or low.startswith("geneid\tchr"):
         return "featurecounts", "featureCounts header (Geneid, Chr, Start, End …)"
     if "clade_name" in low or text.startswith("#mpa") or re.search(r"^k__\w+\|p__", text, re.M):
@@ -231,6 +261,8 @@ def detect(path: str) -> tuple[str | None, str]:
     if "maxlfq intensity" in low:
         return "fragpipe", "FragPipe combined_protein columns"
     cols = [c.strip().lower() for c in header.lstrip("#").split("\t" if "\t" in header else ",")]
+    if {"copy", "abundance", "identity"} <= set(cols) and "species" in cols:
+        return "melon", "rank columns + copy, abundance, identity (melon, one sample per file)"
     if {"phylum", "genus"} <= set(cols) or {"superkingdom", "phylum"} <= set(cols):
         return "emu", "rank columns (phylum, genus …) followed by sample columns (Emu)"
     if text.lstrip().startswith("("):
@@ -260,7 +292,7 @@ def detect(path: str) -> tuple[str | None, str]:
 
 
 def suggest_name(dtype: str, existing: list[str]) -> str:
-    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa", "taxpasta": "mg_taxa",
+    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa", "taxpasta": "mg_taxa", "melon": "mg_long_taxa", "metatdenovo": "mt_genes", "mztab": "proteins",
             "mags": "mags", "mag_depths": "mags", "humann": "mg_functions", "ko_table": "functions", "featurecounts": "mt_genes",
             "salmon": "mt_genes", "maxquant": "proteins", "fragpipe": "proteins", "metabolites": "metabolites"}.get(dtype, "layer")
     name, k = base, 2

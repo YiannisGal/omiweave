@@ -60,6 +60,14 @@ def _all(folder: str, pattern: str) -> list[str]:
     return sorted(glob.glob(os.path.join(folder, pattern), recursive=True))
 
 
+def _dada2_taxonomy(folder: str) -> str | None:
+    """ampliseq's DADA2 taxonomy: the species-level table if present (it adds exact species matches;
+    some references, e.g. sbdi-gtdb, write only this one), otherwise ASV_tax.<db>.tsv."""
+    sp = _all(folder, "**/dada2/ASV_tax_species.*.tsv")
+    tx = [p for p in _all(folder, "**/dada2/ASV_tax.*.tsv") if "ASV_tax_species" not in p]
+    return (sp or tx or [None])[0]
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]+", "_", text).strip("_").lower() or "layer"
 
@@ -84,18 +92,51 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
     # ---- nf-core/ampliseq
     q_table = _one(folder, "**/qiime2/abundance_tables/feature-table.tsv")
     if q_table:
+        q_tax = _one(folder, "**/qiime2/taxonomy/taxonomy.tsv")
+        note = "ASV table exported by QIIME 2; check marker and target."
+        if not q_tax:                # QIIME 2 classification is optional; DADA2's uses the same ASV IDs (ST-022 I1)
+            q_tax = _dada2_taxonomy(folder)
+            note += (f" Taxonomy from DADA2 ({os.path.basename(q_tax)})." if q_tax else
+                     " No taxonomy table found: the layer has ASV IDs only.")
         add(Found("nf-core/ampliseq (QIIME 2)", "amplicon_table", "amplicon",
-                  {"table": q_table, "taxonomy": _one(folder, "**/qiime2/taxonomy/taxonomy.tsv"),
-                   "tree": _one(folder, "**/qiime2/phylogenetic_tree/tree.nwk")},
-                  "ASV table exported by QIIME 2; check marker and target."))
+                  {"table": q_table, "taxonomy": q_tax,
+                   "tree": _one(folder, "**/qiime2/phylogenetic_tree/tree.nwk")}, note))
     else:
         d_table = _one(folder, "**/dada2/ASV_table.tsv")
         if d_table:
-            taxa = [p for p in _all(folder, "**/dada2/ASV_tax.*.tsv") if "ASV_tax_species" not in p]
-            add(Found("nf-core/ampliseq (DADA2)", "amplicon_table", "amplicon",
-                      {"table": d_table, "taxonomy": taxa[0] if taxa else None},
-                      (f"{len(taxa)} DADA2 taxonomy tables; using {os.path.basename(taxa[0])}." if len(taxa) > 1 else
-                       "") + " Check marker and target."))
+            tax = _dada2_taxonomy(folder)
+            add(Found("nf-core/ampliseq (DADA2)", "amplicon_table", "amplicon", {"table": d_table, "taxonomy": tax},
+                      (f"Taxonomy: {os.path.basename(tax)}." if tax else "No taxonomy table found.")
+                      + " Check marker and target."))
+    # ---- nf-core/metatdenovo (ST-024): summary_tables/<assembly>.<set>.counts.tsv.gz, long format
+    mt = _all(folder, "**/summary_tables/*.counts.tsv.gz")
+    if mt:
+        by_asm: dict[str, list[str]] = {}
+        for p in mt:
+            asm, set_ = os.path.basename(p)[: -len(".counts.tsv.gz")].split(".", 1)
+            by_asm.setdefault(asm, []).append(p)
+        sheet_samples = _sheet_samples(run_info(folder).get("input"))
+        for asm, files in sorted(by_asm.items()):
+            sets = {os.path.basename(p)[: -len(".counts.tsv.gz")].split(".", 1)[1]: p for p in files}
+            pick = next((k for k in sets if k == "locus_consolidate"), None) or \
+                next((k for k in sets if not k.startswith("protein_consolidate")), None) or sorted(sets)[0]
+            stats = sets[pick].replace(".counts.tsv.gz", ".overall_stats.tsv.gz")
+            merged = {f"{s}_1": s for s, n in sheet_samples.items() if n > 1}   # multi-run samples get '_1' (ST-024 M8)
+            opts = {"sample_rename": merged} if merged else {}
+            others = sorted(set(sets) - {pick})
+            add(Found("nf-core/metatdenovo", "metatdenovo", _slug(f"mt_{asm}"),
+                      {"table": sets[pick], "stats": stats if os.path.isfile(stats) else None},
+                      f"assembly {asm}, ORFs from {pick}" + (f"; other feature sets not used: {', '.join(others)}"
+                                                              if others else "")
+                      + ". No function annotation imported yet (eggNOG/KOfam tables).", options=opts))
+            used.update(files)
+        used.update(_all(folder, "**/featurecounts/*.featureCounts.tsv"))
+    # ---- nf-core/quantms (ST-024): proteomicsLFQ mzTab, assays named via the experimental design
+    for p in _all(folder, "**/proteomicslfq/*.mzTab"):
+        design = run_info(folder).get("input")
+        add(Found("nf-core/quantms (proteomicsLFQ)", "mztab", _slug("proteins_" + os.path.basename(p).split("_openms")[0]),
+                  {"table": p, "design": design if design and not design.endswith(".sdrf.tsv") else None},
+                  "protein abundances (PRT section)" + ("" if design else "; no design found: assays named assay_<i>")))
     # ---- nf-core/taxprofiler
     brk = sorted(set(_all(folder, "**/bracken/bracken_*_combined_reports.txt") +
                      _all(folder, "**/bracken/*/bracken_*_combined_reports.txt")))
@@ -107,6 +148,22 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
         db = re.sub(r"^metaphlan_|_combined_reports\.txt$", "", os.path.basename(p))
         add(Found("nf-core/taxprofiler (MetaPhlAn)", "metaphlan", _slug(f"metaphlan_{db}"), {"table": p},
                   f"database {db}", options={"sample_suffix": [f"_{db}.metaphlan", f"_{db}"]}))
+    # sylph and melon are not standardised by taxpasta (ST-022 I2/I3)
+    sheet = _read_sheet(run_info(folder).get("input"))
+    for p in _all(folder, "**/sylph/sylph_*_combined_reports.tsv"):
+        db = re.sub(r"^sylph_|_combined_reports\.tsv$", "", os.path.basename(p))
+        opts = {"sample_suffix": [r"re:\.(fastq|fq)(\.gz)?$"]}
+        if sheet:                     # columns are read file names: map them to sample IDs via the samplesheet
+            opts["sample_rename"] = sheet
+        add(Found("nf-core/taxprofiler (sylph)", "metaphlan", _slug(f"sylph_{db}"), {"table": p},
+                  f"database {db}; MetaPhlAn-style profile" + ("" if sheet else
+                  "; columns are read file names (no samplesheet found to map them to samples)"), options=opts))
+    melon: dict[str, list[str]] = {}
+    for p in _all(folder, "**/melon/*/*/*.tsv"):
+        melon.setdefault(os.path.basename(os.path.dirname(os.path.dirname(p))), []).append(p)
+    for db, files in sorted(melon.items()):
+        add(Found("nf-core/taxprofiler (melon)", "melon", _slug(f"melon_{db}"), {"table": files},
+                  f"database {db}, {len(files)} per-sample tables", options={"db": db}))
     # taxpasta standardised tables cover every other profiler (D-037); tools already read above are skipped
     covered = {("bracken", f.files["table"].split("bracken_")[-1].replace("_combined_reports.txt", ""))
                for f in found if f.dtype == "bracken"} | \
@@ -194,6 +251,35 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
 _FILE_COLUMNS = re.compile(r"^(fastq_\d|fasta|short_reads_\d|long_reads|.*reads.*|bam|bai|.*_path)$", re.I)
 
 
+def _read_sheet(path: str | None) -> dict[str, str]:
+    """{read-file stem: sample} from an nf-core samplesheet (fastq_1 / long_reads columns)."""
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        t = pd.read_csv(path, sep="\t" if path.endswith((".tsv", ".txt")) else ",", dtype=str, keep_default_na=False)
+    except (OSError, ValueError):
+        return {}
+    sc = next((c for c in ["sample", "sampleID", "sample_id", "ID"] if c in t.columns), None)
+    out = {}
+    for c in [c for c in ["fastq_1", "fastq_2", "long_reads", "forwardReads"] if c in t.columns] if sc else []:
+        for f, smp in zip(t[c], t[sc]):
+            if f:
+                out[re.sub(r"\.(fastq|fq)(\.gz)?$", "", os.path.basename(f))] = smp
+    return out
+
+
+def _sheet_samples(path: str | None) -> dict[str, int]:
+    """{sample: number of rows} in an nf-core samplesheet."""
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        t = pd.read_csv(path, sep="\t" if path.endswith((".tsv", ".txt")) else ",", dtype=str)
+    except (OSError, ValueError):
+        return {}
+    sc = next((c for c in ["sample", "sampleID", "sample_id", "ID"] if c in t.columns), None)
+    return t[sc].value_counts().to_dict() if sc else {}
+
+
 def run_info(folder: str) -> dict:
     """Parameters of the nf-core run that wrote `folder`: the newest pipeline_info/params_*.json
     (input samplesheet, ampliseq `metadata`, `sequencing_type`), plus the samplesheet found
@@ -214,6 +300,10 @@ def run_info(folder: str) -> dict:
         v = p.get(key)
         if isinstance(v, str) and os.path.isfile(v):
             info[key] = v
+        elif isinstance(v, str) and v:              # a URL or a moved file: some pipelines copy it to pipeline_info
+            copy = glob.glob(os.path.join(folder, "**", "pipeline_info", os.path.basename(v)), recursive=True)
+            if copy:
+                info[key] = copy[0]
     if "input" not in info:
         sheets = sorted(glob.glob(os.path.join(folder, "**", "samplesheet*.csv"), recursive=True))
         if sheets:

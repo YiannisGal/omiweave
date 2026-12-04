@@ -78,7 +78,9 @@ def read_reads(path: str) -> pd.DataFrame:
     files = pd.concat([t["fastq_1"], t["fastq_2"][t["fastq_2"] != ""]])
     dup = sorted(set(files[files.duplicated()]))
     if dup:                          # nf-core schemas reject a file listed twice (ST-022)
-        raise ReadsError(f"the same read file is listed more than once: {', '.join(dup[:3])}")
+        raise ReadsError(f"the same read file is listed more than once: {', '.join(dup[:3])}. nf-core pipelines need "
+                         "one file per row: if two rows are really one sample, keep one row; if they are different "
+                         "samples, they need their own files")
     long_pairs = t[(t["platform"].isin(LONG)) & (t["fastq_2"] != "")]
     if len(long_pairs):
         raise ReadsError(f"long reads have no fastq_2 (rows for {', '.join(long_pairs['sample'])})")
@@ -239,8 +241,11 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
         params = {"input": os.path.abspath(os.path.join(d, "samplesheet.csv")), "outdir": "results", **params}
         with open(os.path.join(d, "params.yaml"), "w", encoding="utf-8") as fh:
             fh.write(_yaml(params))
+        run_st = os.path.join(d, "samples.tsv")      # only this run's samples (ST-022 I4)
+        full = pd.read_csv(st_out, sep="\t", dtype=str, keep_default_na=False)
+        full[full.iloc[:, 0].isin(set(sheet["sample"]))].to_csv(run_st, sep="\t", index=False)
         with open(os.path.join(d, "run.sh"), "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(_run_sh(pipeline, os.path.relpath(st_out, d)))
+            fh.write(_run_sh(pipeline, "samples.tsv"))
         os.chmod(os.path.join(d, "run.sh"), 0o755)
         notes.append(f"{os.path.relpath(d, outdir)}: nf-core/{pipeline} {VERSIONS[pipeline]}, "
                      f"{sheet['sample'].nunique()} samples, {len(sheet)} rows -> bash {os.path.join(d, 'run.sh')}")

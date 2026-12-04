@@ -1308,7 +1308,7 @@ def test_prepare_nfcore_runs(tmp_path):
     assert "run_sylph: false" in (tmp_path / "o5/taxprofiler_short/params.yaml").read_text()
     assert any("sylph left out" in n for n in n2)
     sh = (out / "mag/run.sh").read_text()
-    assert "nf-core/mag -r 5.5.0" in sh and "omiweave scan results -s ../samples.tsv -w project" in sh
+    assert "nf-core/mag -r 5.5.0" in sh and "omiweave scan results -s samples.tsv -w project" in sh
     # mistakes
     bad = r.copy(); bad.loc[0, "fastq_1"] = "a/S1_R1.fastq"
     bad.to_csv(tmp_path / "bad.tsv", sep="\t", index=False)
@@ -1374,3 +1374,118 @@ def test_st021_taxpasta_fixes(tmp_path):
     assert any("Unclassified reads" in n and "50%" in n for n in ce.uns["omiweave"]["notes"])
     r = concordance(m, permutations=19)
     assert any("kaiju_db3" in c for c in r.caveats)                      # one feature: not compared, not failed
+
+
+def test_st022_import_fixes(tmp_path):
+    """ST-022 I1–I3: ampliseq without QIIME 2 taxonomy takes DADA2's (same ASV IDs); a taxonomy with none of the
+    table's IDs stops the build; sylph columns (read files) are mapped to samples via the samplesheet; melon per-sample
+    tables become one layer (not Emu)."""
+    import json
+    from omiweave.catalog import detect
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    for d in ["qiime2/abundance_tables", "dada2", "sylph/db1", "melon/db1/S1_db1", "melon/db1/S2_db1", "pipeline_info"]:
+        (res / d).mkdir(parents=True)
+    (res / "qiime2/abundance_tables/feature-table.tsv").write_text(
+        "# Constructed from biom file\n#OTU ID\tS1\tS2\nh1\t10\t0\nh2\t5\t7\n")
+    pd.DataFrame({"ASV_ID": ["h1", "h2"], "Domain": ["Bacteria"] * 2, "Phylum": ["Bacillota", "Pseudomonadota"],
+                  "Class": [None] * 2, "Order": [None] * 2, "Family": [None] * 2, "Genus": ["Bacillus", None],
+                  "Species": [None, None], "Species_exact": [None, None], "confidence": [1.0, 0.9], "seq": ["A", "C"]}) \
+        .to_csv(res / "dada2/ASV_tax_species.sbdi-gtdb_R11.tsv", sep="\t", index=False)
+    (res / "sylph/sylph_db1_combined_reports.tsv").write_text(
+        "clade_name\tS1_ont.fastq.gz\tS2_ont.fastq.gz\nd__Bacteria|p__Bacillota|c__Bacilli|o__Bacillales|f__Bacillaceae"
+        "|g__Bacillus|s__Bacillus subtilis\t80.0\t10.0\nd__Bacteria|p__Bacillota|c__Bacilli|o__Bacillales|f__Bacillaceae"
+        "|g__Bacillus|s__Bacillus cereus\t20.0\t90.0\n")
+    pd.DataFrame({"sample": ["S1", "S2"], "run_accession": ["r1", "r1"], "instrument_platform": ["OXFORD_NANOPORE"] * 2,
+                  "fastq_1": ["/d/S1_ont.fastq.gz", "/d/S2_ont.fastq.gz"], "fastq_2": ["", ""], "fasta": ["", ""]}) \
+        .to_csv(res / "pipeline_info/samplesheet.valid.csv", index=False)
+    json.dump({"input": str(res / "pipeline_info/samplesheet.valid.csv")}, open(res / "pipeline_info/params_1.json", "w"))
+    for smp, ab in [("S1", [0.7, 0.3]), ("S2", [0.2, 0.8])]:
+        pd.DataFrame({"superkingdom": ["Bacteria"] * 2, "phylum": ["Bacillota"] * 2, "class": ["Bacilli"] * 2,
+                      "order": ["Bacillales"] * 2, "family": ["Bacillaceae"] * 2, "genus": ["Bacillus"] * 2,
+                      "species": ["Bacillus subtilis", "Bacillus cereus"], "copy": [7.0, 3.0], "abundance": ab,
+                      "identity": [0.98, 0.97]}).to_csv(res / f"melon/db1/{smp}_db1/{smp}.tsv", sep="\t", index=False)
+    assert detect(str(res / "melon/db1/S1_db1/S1.tsv"))[0] == "melon"
+    found, notes = scan(str(res))
+    by = {f.name: f for f in found}
+    assert set(by) == {"amplicon", "sylph_db1", "melon_db1"}, list(by)
+    assert by["amplicon"].files["taxonomy"].endswith("ASV_tax_species.sbdi-gtdb_R11.tsv")
+    pd.DataFrame({"sample_id": ["S1", "S2"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    from omiweave.wizard import layer_entry, make_config, save_config
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = load_config(save_config(make_config("x", str(tmp_path / "samples.tsv"), "sample_id", [], [], layers,
+                                              base=str(tmp_path)), str(tmp_path)))
+    m = build_project(cfg)
+    assert m.mod["amplicon"].var.loc["h1", "genus"] == "Bacillus"
+    sy = m.mod["sylph_db1"]
+    assert list(sy.obs_names) == ["S1", "S2"] and sy.n_vars == 2
+    me = m.mod["melon_db1"]
+    assert me.n_obs == 2 and me.uns["omiweave"]["kind"] == "relative" and me.var.loc["Bacillus cereus", "genus"] == "Bacillus"
+    # a taxonomy file that does not belong to the table stops the build
+    pd.DataFrame({"ASV_ID": ["zz"], "Domain": ["Bacteria"]}).to_csv(res / "wrong_tax.tsv", sep="\t", index=False)
+    from omiweave.io.readers import read_feature_table
+    with pytest.raises(ValueError, match="none of its feature IDs"):
+        read_feature_table(str(res / "qiime2/abundance_tables/feature-table.tsv"), taxonomy=str(res / "wrong_tax.tsv"))
+
+
+def test_st024_metatdenovo_and_mztab(tmp_path):
+    """ST-024: metatdenovo long counts are pivoted (zeros filled, merged multi-run sample '_1' renamed via the
+    samplesheet, library sizes from overall_stats); quantms mzTab PRT gives protein intensities per assay named by the
+    OpenMS design, without protein_details rows or decoys, with 0 as missing."""
+    import json
+    from omiweave.catalog import detect
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    (res / "summary_tables").mkdir(parents=True)
+    (res / "pipeline_info").mkdir()
+    qres = tmp_path / "quantms"
+    (qres / "proteomicslfq").mkdir(parents=True)
+    (qres / "pipeline_info").mkdir()
+    long = pd.DataFrame({"orf": ["k1_1", "k1_1", "k2_1", "k3_1"], "chr": ["k1", "k1", "k2", "k3"], "start": 1, "end": 300,
+                         "strand": "+", "length": 300, "sample": ["S1", "S3_1", "S1", "S2"], "count": [10, 4, 7, 9],
+                         "tpm": 1.0})
+    long.to_csv(res / "summary_tables/megahit.prodigal.counts.tsv.gz", sep="\t", index=False)
+    long.assign(callers="prodigal", n_calls=1).to_csv(res / "summary_tables/megahit.locus_consolidate.counts.tsv.gz",
+                                                       sep="\t", index=False)
+    pd.DataFrame({"sample": ["S1", "S2", "S3_1"], "n_post_trimming": [100, 50, 40], "n_non_contaminated": [99, 49, 40],
+                  "idxs_n_mapped": [90, 40, 30], "Unassigned_NoFeatures": [1, 1, 1], "locus_consolidate": [17, 9, 4]}) \
+        .to_csv(res / "summary_tables/megahit.locus_consolidate.overall_stats.tsv.gz", sep="\t", index=False)
+    pd.DataFrame({"sample": ["S1", "S2", "S3", "S3"], "fastq_1": ["a.fq.gz", "b.fq.gz", "c1.fq.gz", "c2.fq.gz"],
+                  "fastq_2": ""}).to_csv(res / "pipeline_info/samplesheet.csv", index=False)
+    design = qres / "pipeline_info/design.tsv"
+    design.write_text("Fraction_Group\tFraction\tSpectra_Filepath\tLabel\tSample\n1\t1\t/x/A_F1.mzML\t1\tS1\n"
+                      "1\t2\t/x/A_F2.mzML\t1\tS1\n2\t1\t/x/B_F1.mzML\t1\tS2\n2\t2\t/x/B_F2.mzML\t1\tS2\n\n"
+                      "Sample\tMSstats_Condition\tMSstats_BioReplicate\nS1\t1\t1\nS2\t2\t2\n")
+    json.dump({"input": "https://example.org/design.tsv"}, open(qres / "pipeline_info/params_1.json", "w"))
+    hdr = ["accession", "description", "ambiguity_members", "protein_abundance_assay[1]", "protein_abundance_assay[2]",
+           "protein_abundance_study_variable[1]", "opt_global_nr_found_peptides", "opt_global_cv_PRIDE:0000303_decoy_hit",
+           "opt_global_result_type"]
+    rows = [["P1", "Albumin", "P1", "1.8e08", "1.1e08", "1.8e08", "25", "0", "single_protein"],
+            ["P1", "Albumin", "null", "null", "null", "null", "25", "0", "protein_details"],
+            ["P2", "Enolase", "P2", "0.0", "2.0e06", "null", "3", "0", "single_protein"],
+            ["P3_rev", "decoy", "P3_rev", "5.0e05", "5.0e05", "null", "1", "1", "single_protein"]]
+    text = ("MTD\tmzTab-version\t1.0.0\nMTD\tms_run[1]-location\tfile:///x/A_F1.mzML\nMTD\tms_run[2]-location\tfile:///x/B_F1.mzML\n"
+            "MTD\tms_run[3]-location\tfile:///x/A_F2.mzML\nMTD\tms_run[4]-location\tfile:///x/B_F2.mzML\n"
+            "MTD\tassay[1]-ms_run_ref\tms_run[1],ms_run[3]\nMTD\tassay[2]-ms_run_ref\tms_run[2],ms_run[4]\n\n"
+            "PRH\t" + "\t".join(hdr) + "\n" + "".join("PRT\t" + "\t".join(r) + "\n" for r in rows))
+    (qres / "proteomicslfq/design_openms.mzTab").write_text(text)
+    assert detect(str(qres / "proteomicslfq/design_openms.mzTab"))[0] == "mztab"
+    found = scan(str(res))[0] + scan(str(qres))[0]
+    by = {f.name: f for f in found}
+    assert by["mt_megahit"].files["table"].endswith("locus_consolidate.counts.tsv.gz")
+    assert by["mt_megahit"].options["sample_rename"] == {"S3_1": "S3"}
+    assert by["proteins_design"].files["design"].endswith("design.tsv")
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    from omiweave.wizard import layer_entry, make_config, save_config
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = load_config(save_config(make_config("x", str(tmp_path / "samples.tsv"), "sample_id", [], [], layers,
+                                              base=str(tmp_path)), str(tmp_path)))
+    m = build_project(cfg)
+    mt = m.mod["mt_megahit"]
+    assert mt.uns["omiweave"]["omic"] == "RNA" and sorted(mt.obs_names) == ["S1", "S2", "S3"]
+    x = mt.to_df()
+    assert x.loc["S1", "k1_1"] == 10 and x.loc["S2", "k1_1"] == 0 and x.loc["S3", "k1_1"] == 4
+    pr = m.mod["proteins_design"]
+    p = pr.to_df()
+    assert sorted(pr.var_names) == ["P1", "P2"] and np.isnan(p.loc["S1", "P2"]) and p.loc["S2", "P1"] == 1.1e08
+    assert pr.uns["omiweave"]["kind"] == "intensity" and pr.var.loc["P1", "n_peptides"] == "25"

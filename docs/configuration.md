@@ -63,7 +63,7 @@ or `--which sediment`) contain complete examples.
 
 | Key | Meaning |
 |---|---|
-| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `taxpasta` (nf-core/taxprofiler standardised tables; option `level`), `coverm`, `mag_depths` (nf-core/mag bin depths), `featurecounts`, `salmon`, `maxquant`, `fragpipe`, `humann` |
+| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `taxpasta` (nf-core/taxprofiler standardised tables; option `level`), `melon` (per-sample tables, list), `coverm`, `mag_depths` (nf-core/mag bin depths), `featurecounts`, `salmon`, `metatdenovo` (option `stats`: overall_stats file), `maxquant`, `fragpipe`, `mztab` (option `design`: OpenMS experimental design), `humann` |
 | `table` | the table; `.gz` is read directly. `coverm` and `bracken` also accept a list or a glob of per-sample files |
 | `omic`, `assay`, `feature_type`, `platform`, `read_type` | layer descriptors; they decide which methods are valid (compositional → CLR/Aitchison; intensities → log2, missing ≠ 0; Chao1/ACE/Faith only on integer counts) |
 | `marker`, `target` | what the layer measures, e.g. `16S` / `Prokaryotes`, `ITS` / `Fungi`, `shotgun`. Layers with different amplicon markers or non-overlapping targets are not compared in `method_comparison` (D-016) |
@@ -76,6 +76,7 @@ or `--which sediment`) contain complete examples.
 | `genome_functions` (alias `dram`) | genome × function annotation for a MAG layer; adds a derived `<layer>_ko` layer (community-weighted KO profile) |
 | `split_feature_id`, `drop_features` | `feature_table`: split `K00003: description` at the separator; remove rows such as `UNGROUPED` |
 | `min_count` | `emu`: floor for estimated counts (default 1) |
+| `sample_rename` | mapping `{name in file: sample ID}` applied after `sample_suffix` (scan sets it, e.g. sylph read-file columns, metatdenovo `<sample>_1`) |
 | `sample_suffix` | text (or list) removed from the end of sample names before `sample_map`, e.g. `_db1.bracken.tsv` for nf-core/taxprofiler (scan sets it). A value starting with `re:` is a regular expression, e.g. `re:_db1\..*` |
 | `binning_set` | `mag_depths`: keep only bins of this assembler-binner set (e.g. `MEGAHIT-MetaBAT2`; a list for several); without it a warning lists the sets mixed in the table |
 | `keep_unbinned` | `mag_depths`: keep `unbinned`/`noclass` contig sets (default: removed) |
