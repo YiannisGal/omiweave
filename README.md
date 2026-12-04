@@ -240,6 +240,11 @@ and Docker, Singularity or Conda; `PROFILE=singularity bash run.sh`) and then wr
 results. taxprofiler needs your databases sheet (`--databases`); ampliseq needs the primers (`--primer-fwd`,
 `--primer-rev`). Details: [docs/upstream.md](docs/upstream.md). These pipelines need a server or a large workstation.
 
+**Set up a computer for the pipelines:** the app's *Set up this computer* page (or `omiweave setup`) checks Nextflow,
+Docker/Singularity/Conda and the nf-core pipelines, and installs what is missing into `~/.omiweave` with one click,
+without administrator rights (Docker excepted). It can also download a ready Kraken2/Bracken database. Then *Run the
+pipelines → Run everything* starts the whole chain on that computer, with progress bars.
+
 **Unattended:** `omiweave auto reads.tsv -s samples.tsv -o out …` runs every pipeline, merges the results into one
 project, runs every analysis and writes the report, with `out/SUMMARY.md` saying how it went. `omiweave watch inbox/
 -s samples.tsv -o out …` does the same whenever new reads arrive in a folder (or from cron with `--once`).

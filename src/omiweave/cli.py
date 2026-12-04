@@ -186,6 +186,43 @@ def watch(inbox: str = typer.Argument(..., help="folder where new FASTQ files (o
 
 
 @app.command()
+def status(outdir: str = typer.Argument(..., help="output folder of omiweave auto or watch")):
+    """How far an unattended run has got: one line per pipeline, then the analyses."""
+    from .auto import progress
+    p = progress(outdir)
+    if p is None:
+        raise typer.BadParameter(f"no status.json in {outdir}")
+    typer.echo(f"{p['phase']}: {p['overall']:.0%} overall (started {p['started']})")
+    for r in p["runs"]:
+        typer.echo(f"  {r['name']:<20} {r['state']:<8} {r['done']}/{r['started']} tasks"
+                   + (f"  now: {r['current'][:60]}" if r["state"] == "running" and r["current"] else ""))
+    a = p["analyses"]
+    typer.echo(f"  {'analyses':<20} " + (f"{a['counts']['ok']} done, {a['counts']['skipped']} not applicable, "
+                                         f"{a['counts']['failed']} failed" if a["counts"] else f"{a['fraction']:.0%} {a['step']}"))
+
+
+@app.command()
+def setup(install: str = typer.Option(None, "--install", help="comma-separated: nextflow, conda, pipelines, kraken2, "
+                                                              "taxdump, or 'needed' for everything missing")):
+    """Check what running the pipelines needs on this computer, and install it into ~/.omiweave (no admin rights)."""
+    from . import tools
+    rows = tools.check_all()
+    for r in rows:
+        mark = "ok " if r["ok"] else ("-- " if (r["group"] and any(x["ok"] for x in rows if x["group"] == r["group"]))
+                                      or not r["required"] else "NO ")
+        typer.echo(f"{mark} {r['label']:<42} {r['detail'][:70]}")
+    typer.echo("ready to run the pipelines" if tools.ready(rows) else "not ready: run `omiweave setup --install needed`")
+    if install:
+        keys = tools.needed(rows) if install == "needed" else [k.strip() for k in install.split(",") if k.strip()]
+        for k in keys:
+            typer.echo(f"installing {k} (log: {tools._log(k)})")
+            code = tools.install(k, background=False)
+            ok, detail = {i.key: i for i in tools.items()}[k].check()
+            typer.echo((f"done: {k} ({detail})" if code == 0 and ok else
+                        f"FAILED: {k} (exit {code}; {detail}); last lines of the log:\n{tools.log_tail(k)}"))
+
+
+@app.command()
 def validate(config: str):
     """Check a configuration; exit code 1 on errors."""
     from .config import load_config, validate_config

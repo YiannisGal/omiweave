@@ -203,7 +203,8 @@ def _run_sh(pipeline: str, samples_rel: str) -> str:
 set -euo pipefail
 cd "$(dirname "$0")"
 nextflow run nf-core/{pipeline} -r {VERSIONS[pipeline]} -profile "${{PROFILE:-docker}}" \\
-    -params-file params.yaml -work-dir "${{OMIWEAVE_NF_WORK:-work}}" -resume "$@"
+    -params-file params.yaml -work-dir "${{OMIWEAVE_NF_WORK:-work}}" -resume \\
+    -ansi-log false -with-trace "trace_$(date +%Y%m%d_%H%M%S).txt" "$@"   # plain log + trace: progress in the app
 omiweave scan results -s {samples_rel} -w project
 echo "Project file: $(pwd)/project/omiweave.yaml  ->  omiweave run project/omiweave.yaml -o project/results"
 """

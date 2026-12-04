@@ -192,9 +192,10 @@ def test_prepare_page_writes_runs(tmp_path):
     at.text_input(key="pp_out").input(str(tmp_path / "runs")).run()
     at.text_input(key="pp_pf").input("GTGYCAGCMGCCGCGGTAA").run()
     at.text_input(key="pp_pr").input("GGACTACNVGGGTWTCTAAT").run()
-    [b for b in at.button if b.label == "Write the runs"][0].click().run()
+    [b for b in at.button if b.label == "Write the run folders"][0].click().run()
     assert not at.exception, [e.value for e in at.exception]
-    assert os.path.exists(tmp_path / "runs/ampliseq/run.sh"), at.session_state["pp_error"]
+    assert os.path.exists(tmp_path / "runs/runs/ampliseq/run.sh"), at.session_state["pp_error"]
+    assert os.path.exists(tmp_path / "runs/samples.tsv")             # made from the reads: no sample table given
     assert any("run folder" in s.value for s in at.success)
 
 
@@ -259,3 +260,91 @@ def test_layer_descriptions_in_plain_words():
         "Metatranscriptome functions (Illumina)"
     assert describe_layer({"assay": "metaproteome", "feature_type": "protein", "platform": "MS"}) == "Metaproteome proteins (MS)"
     assert analysis_name("alpha") == "Alpha diversity" and analysis_name("new_thing") == "New thing"
+
+
+def test_progress_panel_reads_status_log_and_trace(tmp_path):
+    """D-045: progress of an unattended run from status.json, the pipeline's plain log (tasks started) and its
+    trace file (tasks finished); the page shows one bar per pipeline and one for the analyses."""
+    import json
+    from omiweave.auto import progress
+    out = tmp_path / "auto"
+    (out / "runs/mag").mkdir(parents=True)
+    (out / "runs/ampliseq").mkdir(parents=True)
+    json.dump({"started": "2026-12-04T12:00:00", "phase": "pipelines",
+               "runs": {"ampliseq": {"state": "done", "log": str(out / "runs/ampliseq/pipeline.log")},
+                        "mag": {"state": "running", "log": str(out / "runs/mag/pipeline.log")}},
+               "analysis_progress": None, "analyses": None, "finished": None, "notes": []},
+              open(out / "status.json", "w"))
+    (out / "runs/mag/pipeline.log").write_text(
+        "".join(f"[ab/{i:06d}] Submitted process > NFCORE_MAG:MAG:STEP_{i} (S1)\n" for i in range(8)))
+    (out / "runs/mag/trace_20261204_120000.txt").write_text(
+        "task_id\thash\tstatus\n" + "".join(f"{i}\tab/{i}\t{'COMPLETED' if i < 5 else 'FAILED'}\n" for i in range(6)))
+    p = progress(str(out))
+    mag = [r for r in p["runs"] if r["name"] == "mag"][0]
+    assert (mag["done"], mag["started"]) == (5, 8) and mag["current"].startswith("NFCORE_MAG:MAG:STEP_7")
+    assert abs(p["overall"] - (1 + 5 / 8 + 0) / 3) < 1e-9
+
+    at = st_testing.AppTest.from_function(_prepare_page, default_timeout=60)
+    at.session_state["pp_auto_dir"] = str(out)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    texts = [x.proto.text for x in at.get("progress")]
+    assert any("mag: 5 of 8 tasks" in t for t in texts) and any("ampliseq: done" in t for t in texts), texts
+
+
+def test_setup_checklist_and_installs(tmp_path, monkeypatch):
+    """D-045: tools are found in ~/.omiweave/bin, the downloaded database is offered as the taxprofiler sheet,
+    'needed' lists what to install in a working order, installs run in the background (dry run here) and the
+    Setup page shows the checklist and starts 'Install everything needed'."""
+    import os
+    import time
+    from omiweave import tools
+    monkeypatch.setenv("OMIWEAVE_HOME", str(tmp_path / "ow"))
+    monkeypatch.setenv("OMIWEAVE_INSTALL_DRYRUN", "1")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")                    # no nextflow, docker or conda from the system
+    rows = {r["key"]: r for r in tools.check_all()}
+    assert not rows["nextflow"]["ok"] and not tools.ready(list(rows.values()))
+    assert tools.needed(list(rows.values()))[:2] == ["nextflow", "conda"]
+    # a Nextflow in OmiWeave's own bin folder is found and used
+    os.makedirs(tools.bin_dir())
+    nf = os.path.join(tools.bin_dir(), "nextflow")
+    open(nf, "w").write("#!/bin/sh\necho '      version 26.10.5 build 1234'\n")
+    os.chmod(nf, 0o755)
+    ok, detail = tools.items()[2].check()
+    assert ok and "26.10.5" in detail
+    assert tools.env()["PATH"].split(os.pathsep)[0] == tools.bin_dir()
+    # the database counts only when the archive and the sheet are there
+    os.makedirs(tools.db_dir())
+    open(os.path.join(tools.db_dir(), f"{tools.K2_NAME}.tar.gz"), "w").write("x")
+    assert tools.databases_sheet() is None
+    open(os.path.join(tools.db_dir(), "taxprofiler_databases.csv"), "w").write("tool,db_name,db_params,db_path\n")
+    assert tools.databases_sheet().endswith("taxprofiler_databases.csv")
+    # a dry-run install writes its script to the log and finishes
+    tools.install("taxdump")
+    for _ in range(50):
+        if not tools.installing("taxdump"):
+            break
+        time.sleep(0.1)
+    assert TAXDUMP_URL_IN(tools.log_tail("taxdump", 2000))
+    at = st_testing.AppTest.from_function(_setup_page, default_timeout=60)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    labels = [b.label for b in at.button]
+    assert "Install everything needed" in labels and labels.count("Install") >= 2
+    [b for b in at.button if b.label == "Install everything needed"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    time.sleep(0.5)
+    assert "nf-core/ampliseq" in tools.log_tail("all", 5000)        # conda and pipelines were scheduled
+
+
+def TAXDUMP_URL_IN(text: str) -> bool:
+    from omiweave.tools import TAXDUMP_URL
+    return TAXDUMP_URL in text
+
+
+def _setup_page():
+    import streamlit as st
+    from omiweave.app import setup_page, ui
+    st.session_state["_pages"] = {}
+    ui.inject_css()
+    setup_page.page_setup()

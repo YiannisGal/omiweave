@@ -39,7 +39,8 @@ def _now() -> str:
 
 def run_script(run_dir: str, extra_args: list[str], profile: str | None, log: str) -> int:
     """Run <run_dir>/run.sh with bash; stdout and stderr go to `log`. Returns the exit code."""
-    env = dict(os.environ)
+    from .tools import env as tool_env
+    env = tool_env()                  # OmiWeave's own Nextflow / Conda first on PATH (D-045)
     if profile:
         env["PROFILE"] = profile
     with open(log, "w", encoding="utf-8") as fh:
@@ -129,7 +130,12 @@ def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, prof
         status["notes"] += notes
         status["project"] = path
         save()
-        idx = run_project(path, os.path.join(proj, "results"), offline=offline)
+        status["phase"] = "analyses"
+
+        def analysis_progress(i, n, label):
+            status["analysis_progress"] = [i, n, label]
+            save()
+        idx = run_project(path, os.path.join(proj, "results"), progress=analysis_progress, offline=offline)
         counts = pd.Series([e.get("status") for e in idx]).value_counts().to_dict()
         status["analyses"] = {k: int(counts.get(k, 0)) for k in ["ok", "skipped", "failed"]}
         status["results"] = os.path.join(proj, "results")
@@ -137,8 +143,73 @@ def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, prof
     except Exception as exc:  # noqa: BLE001 - recorded for the person who reads status.json later
         status["notes"].append(f"project step stopped: {type(exc).__name__}: {exc}")
     status["finished"] = _now()
+    status["phase"] = "finished"
     save()
     return status
+
+
+def _pipeline_tasks(run_dir: str) -> tuple[int, int, str]:
+    """(tasks finished, tasks started, last process) of the latest Nextflow run in run_dir, from its plain log
+    (`Submitted process >` lines) and trace file (COMPLETED / CACHED rows). Nextflow adds tasks as it goes, so the
+    number started grows during a run."""
+    started, last = 0, ""
+    log = os.path.join(run_dir, "pipeline.log")
+    if os.path.exists(log):
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                if "Submitted process >" in ln or "Cached process >" in ln:
+                    started += 1
+                    last = ln.split("process >", 1)[1].strip()
+    done = 0
+    traces = sorted(glob.glob(os.path.join(run_dir, "trace_*.txt")))
+    if traces:
+        try:
+            t = pd.read_csv(traces[-1], sep="\t", usecols=["status"])
+            done = int(t["status"].isin(["COMPLETED", "CACHED"]).sum())
+        except (ValueError, OSError, pd.errors.EmptyDataError):
+            pass
+    return done, max(started, done), last
+
+
+def progress(outdir: str) -> dict | None:
+    """Progress of an `auto` run, for the app and `omiweave status`: overall fraction, one entry per pipeline
+    (state, tasks finished/started, current process) and the analyses. None if outdir has no status.json."""
+    path = os.path.join(outdir, "status.json")
+    if not os.path.exists(path):
+        return None
+    try:
+        s = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError):                 # being rewritten this moment
+        return None
+    runs = []
+    for name, r in s.get("runs", {}).items():
+        done, started, last = _pipeline_tasks(os.path.join(outdir, "runs", name))
+        frac = 1.0 if r["state"] in {"done", "failed"} else (done / started if started else 0.0)
+        runs.append({"name": name, "state": r["state"], "done": done, "started": started, "current": last,
+                     "fraction": frac, "log": r.get("log")})
+    i, n, label = (s.get("analysis_progress") or [0, 0, ""])
+    a_frac = 1.0 if s.get("analyses") else (i / n if n else 0.0)
+    # weights: each pipeline 1, building + analysing the project 1
+    parts = [r["fraction"] for r in runs] + [a_frac]
+    return {"phase": s.get("phase") or ("finished" if s.get("finished") else "pipelines"), "overall": sum(parts) / len(parts),
+            "runs": runs, "analyses": {"fraction": a_frac, "step": label, "counts": s.get("analyses")},
+            "finished": s.get("finished"), "ok": s.get("ok"), "results": s.get("results"),
+            "notes": s.get("notes", []), "started": s.get("started")}
+
+
+def start_background(args: list[str], outdir: str) -> int:
+    """Start `omiweave auto <args>` as a separate process that keeps running when the app or browser is closed.
+    Its console output goes to <outdir>/auto.log. Returns the process id."""
+    import sys
+    os.makedirs(outdir, exist_ok=True)
+    log = open(os.path.join(outdir, "auto.log"), "a", encoding="utf-8")
+    kw = {"start_new_session": True} if os.name != "nt" else {"creationflags": 0x00000200}  # new process group
+    from .tools import env as tool_env
+    p = subprocess.Popen([sys.executable, "-m", "omiweave.cli", "auto", *args, "-o", outdir], stdout=log,
+                         stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=tool_env(), **kw)
+    with open(os.path.join(outdir, "auto.pid"), "w") as fh:
+        fh.write(str(p.pid))
+    return p.pid
 
 
 def _summary(outdir: str, s: dict) -> None:

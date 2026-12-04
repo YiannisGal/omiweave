@@ -49,6 +49,23 @@ OmiWeave does not process raw reads. If you still have FASTQ files, run your usu
 - **Permutation test**: p is found by shuffling the sample labels many times and seeing how often
   the shuffled data look as extreme as the real data.
 
+## Run everything on your own computer
+
+OmiWeave can take raw reads to a finished report on the computer it runs on, with no server of ours involved.
+
+1. Open **Set up this computer**. It checks what the pipelines need: Linux or macOS (Windows: inside WSL),
+   Nextflow, and one way to get the pipeline steps' software (Docker, Singularity or Conda). **Install everything
+   needed** downloads Nextflow (with its own Java), Conda and the nf-core pipelines into your own folder; no
+   administrator rights are needed. Docker needs them, so it is the only item you install yourself. A ready
+   Kraken2/Bracken database (5.5 GB) and the NCBI taxonomy are optional downloads on the same page.
+2. Open **Run the pipelines**, add your reads (a folder of FASTQ files) and your sample table, and click
+   **Run everything**. Progress bars show each pipeline (tasks done of tasks started so far) and then the analyses.
+   You can close the page: the run continues, and **Follow a run started earlier** finds it again.
+3. When it finishes, **Open the results**.
+
+Assembly and binning (nf-core/mag) need a lot of memory (tens of GB) and time; amplicons and read profiles run on a
+strong laptop.
+
 ## Step by step: try a demo
 
 The demos are made-up data with known effects built in, so you can see what results look like
