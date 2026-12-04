@@ -9,7 +9,7 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24741559.svg)](https://doi.org/10.5281/zenodo.24741559)
 [![tests](https://github.com/YiannisGal/omiweave/actions/workflows/tests.yml/badge.svg)](https://github.com/YiannisGal/omiweave/actions/workflows/tests.yml)
-![Python 3.10–3.13](https://img.shields.io/badge/python-3.10–3.13-blue)
+![Python 3.10–3.14](https://img.shields.io/badge/python-3.10–3.14-blue)
 ![Linux | Windows | macOS](https://img.shields.io/badge/os-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -58,7 +58,7 @@ and proteomic or metabolomic intensities as intensities, with missing values kep
 | | Minimum | Recommended |
 |---|---|---|
 | System | Windows 10 or 11, macOS, or Linux (64-bit) | |
-| Python | 3.10, 3.11, 3.12 or 3.13 | 3.12 |
+| Python | 3.10 to 3.14 | 3.12 |
 | Memory (RAM) | 4 GB | 8 GB for many layers or hundreds of samples |
 | Disk | about 1 GB for OmiWeave and the libraries it uses, plus your data | |
 | Processor | any from the last 10 years | |
@@ -302,7 +302,7 @@ my_project/
 | Problem | What to do |
 |---|---|
 | `omiweave: command not found` / not recognised | Activate the environment first (Install, step 2). |
-| `pip` says the Python version is not supported | Use Python 3.10–3.13 (Install, step 1). |
+| `pip` says the Python version is not supported | Use Python 3.10–3.14 (Install, step 1). |
 | "N columns are not in your sample table" | Normal when your project uses part of a larger table (e.g. a public dataset); those columns are ignored. |
 | "None of the sample columns match" | The column names of the data table differ from the IDs in the sample table (spaces, `-` vs `_`, prefixes). Add a sample name map or rename. |
 | An analysis says "Not applicable" | It says why (too few samples, one group only, no shared samples). This is not an error. |
