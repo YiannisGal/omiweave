@@ -1489,3 +1489,34 @@ def test_st024_metatdenovo_and_mztab(tmp_path):
     p = pr.to_df()
     assert sorted(pr.var_names) == ["P1", "P2"] and np.isnan(p.loc["S1", "P2"]) and p.loc["S2", "P1"] == 1.1e08
     assert pr.uns["omiweave"]["kind"] == "intensity" and pr.var.loc["P1", "n_peptides"] == "25"
+
+
+def test_st025_fixes(tmp_path):
+    """ST-025: ampliseq's own summary_tables/ampliseq.counts.tsv.gz is not taken for metatdenovo (scan crashed);
+    a metatdenovo '<sample>_1' is matched to <sample> without a samplesheet; concordance skips a 1-sample layer."""
+    from omiweave.analysis.integration import concordance
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    (res / "summary_tables").mkdir(parents=True)
+    (res / "dada2").mkdir()
+    pd.DataFrame({"asv_id": ["h1"], "sample": ["S1"], "count": [3]}).to_csv(
+        res / "summary_tables/ampliseq.counts.tsv.gz", sep="\t", index=False)
+    pd.DataFrame({"ASV_ID": ["h1", "h2"], "S1": [3, 0], "S2": [1, 4], "sequence": ["A", "C"]}).to_csv(
+        res / "dada2/ASV_table.tsv", sep="\t", index=False)
+    found, _ = scan(str(res))
+    assert [f.dtype for f in found] == ["amplicon_table"]
+    from omiweave.io.readers import read_metatdenovo
+    long = pd.DataFrame({"orf": ["a", "b", "a"], "chr": "c", "length": 3, "sample": ["S1", "S2_1", "X9"],
+                         "count": [1, 2, 3], "tpm": 1.0})
+    long.to_csv(tmp_path / "m.counts.tsv.gz", sep="\t", index=False)
+    imp = read_metatdenovo(str(tmp_path / "m.counts.tsv.gz"), keep_samples={"S1", "S2"})
+    assert sorted(imp.values.columns) == ["S1", "S2"]
+    assert any("S2_1 → S2" in n for n in imp.notes) and any("X9" in n for n in imp.notes)
+    from omiweave.demo import write_demo
+    m = build_project(load_config(write_demo(str(tmp_path / "demo"), "gut")))
+    first = list(m.mod)[0]
+    m.mod["tiny"] = m.mod[first][:1].copy()
+    m.mod["tiny"].uns["omiweave"] = dict(m.mod[first].uns["omiweave"])
+    m.update()
+    r = concordance(m, permutations=9)
+    assert any("tiny" in c for c in r.caveats)

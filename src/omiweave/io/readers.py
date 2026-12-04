@@ -624,7 +624,19 @@ def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **
     need = {"orf", "sample", "count"}
     if not need <= set(df.columns):
         raise ValueError(f"{table}: needs the columns orf, sample, count (metatdenovo summary counts)")
+    notes_pre = []
     if keep_samples is not None:
+        # metatdenovo names a sample merged from several runs '<sample>_1' (ST-024 M8, ST-025 G3)
+        merged = {x: re.sub(r"_\d+$", "", x) for x in df["sample"].unique()
+                  if x not in keep_samples and re.sub(r"_\d+$", "", x) in keep_samples}
+        if merged:
+            df = df.assign(sample=df["sample"].replace(merged))
+            notes_pre.append("Samples merged from several runs renamed: "
+                             + ", ".join(f"{k} → {v}" for k, v in sorted(merged.items())))
+        missing = sorted(set(df["sample"]) - set(keep_samples))
+        if missing:
+            notes_pre.append(f"Not in the sample table, left out: {', '.join(missing[:5])}"
+                             + (f" and {len(missing) - 5} more" if len(missing) > 5 else ""))
         df = df[df["sample"].isin(keep_samples)]
     if df.empty:
         raise EmptyLayer(f"{table}: no counts for the samples of the sample table")
@@ -636,7 +648,7 @@ def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **
     var = var.rename(columns={"chr": "contig"})
     notes = [f"metatdenovo counts ({os.path.basename(table)}): long table pivoted to {values.shape[0]} ORFs × "
              f"{values.shape[1]} samples; ORFs without reads in a sample are 0. Features are ORFs: without a "
-             "function annotation they are not comparable across assemblies."]
+             "function annotation they are not comparable across assemblies."] + notes_pre
     info = None
     if stats:
         st = _read_table(stats, dtype={"sample": str}).set_index("sample")

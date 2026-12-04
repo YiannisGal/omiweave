@@ -109,8 +109,9 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
                       (f"Taxonomy: {os.path.basename(tax)}." if tax else "No taxonomy table found.")
                       + " Check marker and target."))
     # ---- nf-core/metatdenovo (ST-024): summary_tables/<assembly>.<set>.counts.tsv.gz, long format
-    mt = _all(folder, "**/summary_tables/*.counts.tsv.gz")
-    if mt:
+    mt = [p for p in _all(folder, "**/summary_tables/*.counts.tsv.gz")
+          if "." in os.path.basename(p)[: -len(".counts.tsv.gz")] and _header(p).startswith("orf\t")]
+    if mt:          # ampliseq also writes summary_tables/ampliseq.counts.tsv.gz (asv_id, sample, count): ST-025 G1
         by_asm: dict[str, list[str]] = {}
         for p in mt:
             asm, set_ = os.path.basename(p)[: -len(".counts.tsv.gz")].split(".", 1)
@@ -266,6 +267,16 @@ def _read_sheet(path: str | None) -> dict[str, str]:
             if f:
                 out[re.sub(r"\.(fastq|fq)(\.gz)?$", "", os.path.basename(f))] = smp
     return out
+
+
+def _header(path: str) -> str:
+    """First line of a (gzipped) text file, lower case; '' if unreadable."""
+    import gzip
+    try:
+        with (gzip.open(path, "rt", encoding="utf-8") if path.endswith(".gz") else open(path, encoding="utf-8")) as fh:
+            return fh.readline().lower()
+    except (OSError, UnicodeDecodeError, EOFError):
+        return ""
 
 
 def _sheet_samples(path: str | None) -> dict[str, int]:
