@@ -177,6 +177,58 @@ def page_prepare() -> None:
             S["pp_auto_dir"] = os.path.expanduser(f)
     if S.get("pp_auto_dir"):
         _monitor()
+    _protein_db_section(o)
+
+
+def _protein_db_section(o: str) -> None:
+    """Metaproteome search databases (D-047): one per sample from its own assembly or MAGs, plus a pooled one."""
+    from omiweave import protdb
+    st.markdown("### Metaproteome: build the search database")
+    st.markdown("Spectra are identified against protein sequences. For a community the usual choice is the proteins "
+                "predicted from the **same samples' metagenome**; ready-made proteomes (UniProt) or your own FASTA can "
+                "be added or used alone. Lab contaminants (cRAP) are added; the search engine adds decoys.")
+    src = st.radio("Proteins from", ["My samples' metagenome (nf-core/mag results)", "Ready-made proteomes or my own "
+                                     "FASTA only"], key="pd_src")
+    mag = source = None
+    if src.startswith("My samples"):
+        guess = os.path.join(S["pp_auto_dir"], "runs", "mag", "results") if S.get("pp_auto_dir") else ""
+        mag = ui.path_input("nf-core/mag results folder", "pd_mag", default=guess if os.path.isdir(guess) else "")
+        source = st.radio("Which proteins", ["assembly", "bins"], horizontal=True, key="pd_source",
+                          format_func=lambda x: {"assembly": "All contigs of each sample's assembly (recommended: most "
+                                                             "proteins are found)",
+                                                 "bins": "MAGs only (fewer proteins; each one linked to its MAG and "
+                                                         "its taxonomy)"}[x])
+    c1, c2 = st.columns(2)
+    up = c1.text_input("UniProt proteomes to add (IDs such as UP000000625, comma-separated; optional)", key="pd_uniprot",
+                       help="For example the host (human UP000005640) or known community members.")
+    with c2:
+        own = ui.path_input("Your own protein FASTA to add (optional)", "pd_fasta", "file",
+                            (".fasta", ".fa", ".faa", ".fasta.gz", ".faa.gz"))
+    cont = st.checkbox("Add common laboratory contaminants (cRAP)", value=True, key="pd_crap")
+    out = ui.path_input("Folder for the databases", "pd_out",
+                        default=os.path.join(o, "protein_db") if o else "")
+    if st.button("Build the databases", type="primary", key="pd_build", disabled=not out):
+        try:
+            with st.spinner("Building…"):
+                summ = protdb.build(os.path.expanduser(out), mag_results=os.path.expanduser(mag) if mag else None,
+                                    mag_source=source or "assembly", shared=[os.path.expanduser(own)] if own else [],
+                                    uniprot=[u.strip() for u in up.split(",") if u.strip()], contaminants=cont)
+            S["pd_result"] = (out, summ, protdb.warnings_for(summ), None)
+        except (ValueError, RuntimeError, OSError) as exc:
+            S["pd_result"] = (out, None, [], str(exc))
+    res = S.get("pd_result")
+    if res:
+        folder, summ, warns, err = res
+        if err:
+            st.error(f"**The databases could not be built.** {err}")
+        else:
+            st.success(f"Databases written to {folder}: one per sample, all_samples.fasta (pooled) and "
+                       "protein_map.tsv (which sample and MAG each protein comes from).")
+            st.dataframe(summ, hide_index=True, width="stretch")
+            for w_ in warns:
+                st.warning(w_)
+            st.caption("quantms searches one database per run: use all_samples.fasta for one run of all samples, or "
+                       "<sample>.fasta for one run per sample (smaller, more sensitive).")
 
 
 def _write_inputs(edited: pd.DataFrame, o: str, samples: str) -> tuple[str, str]:

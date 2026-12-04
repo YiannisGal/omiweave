@@ -1596,3 +1596,43 @@ def test_auto_reads_to_report_and_watch(tmp_path):
     assert watch(str(inbox), str(tmp_path / "samples.tsv"), str(tmp_path / "w"), settle_minutes=60, once=True,
                  log=logs.append, execute=_fake_nextflow) is None          # still arriving: waits
     assert "waiting until nothing changes" in logs[-1]
+
+
+def test_protein_databases_per_sample(tmp_path):
+    """D-047: one search database per sample from its own assembly proteins (or its MAGs), shared proteomes and
+    contaminants added to each, identical sequences once, a pooled database, a protein → sample/MAG map; missing
+    protein files and unknown samples are explained."""
+    import gzip
+    from omiweave.protdb import build, read_fasta
+    res = tmp_path / "mag"
+    (res / "Annotation/Prodigal").mkdir(parents=True)
+    for smp, seqs in {"S1": ["MKLV*", "MAAA", "MSHARED"], "S2": ["MPPP", "MSHARED"]}.items():
+        with gzip.open(res / f"Annotation/Prodigal/MEGAHIT-{smp}.faa.gz", "wt") as fh:
+            for i, q in enumerate(seqs):
+                fh.write(f">k141_{i}_1 # 1 # 300 # 1\n{q}\n")
+    for b, seqs in {"MEGAHIT-MetaBAT2-S1.1": ["MKLV"], "MEGAHIT-MetaBAT2-S2.4": ["MPPP"]}.items():
+        d = res / "Annotation/Prokka/MEGAHIT" / b
+        d.mkdir(parents=True)
+        (d / f"MEGAHIT-MetaBAT2-{b}.faa").write_text("".join(f">PROKKA_{i:05d} hypothetical\n{q}\n" for i, q in enumerate(seqs)))
+    (tmp_path / "host.fasta").write_text(">sp|P1|HOST human protein\nMHOST\n>sp|P2|DUP\nMSHARED\n")
+    (tmp_path / "crap.fasta").write_text(">sp|P00761|TRYP_PIG Trypsin\nMTRYP\n")
+    out = tmp_path / "db"
+    summ = build(str(out), mag_results=str(res), shared=[str(tmp_path / "host.fasta")],
+                 contaminants=str(tmp_path / "crap.fasta"))
+    s1 = dict(read_fasta(str(out / "S1.fasta")))
+    assert len(s1) == 5 and "MKLV" in s1.values()                    # 3 own + MHOST + trypsin; MSHARED once
+    assert any(k.startswith("S1_MEGAHIT-S1_k141_0_1") for k in s1) and any(k.startswith("CONTAM_") for k in s1)
+    row = summ.set_index("sample").loc["S1"]
+    assert (row["from the sample"], row["shared"], row["contaminants"], row["identical sequences merged"]) == (3, 1, 1, 1)
+    pooled = list(read_fasta(str(out / "all_samples.fasta")))
+    assert len(pooled) == len({q for _, q in pooled}) == 6               # MKLV MAAA MSHARED MPPP MHOST MTRYP
+    m = pd.read_csv(out / "protein_map.tsv", sep="\t")
+    assert set(m["sample"]) == {"S1", "S2"} and set(m["source"]) == {"mag_assembly", "user", "contaminant"}
+    b = build(str(tmp_path / "db_bins"), mag_results=str(res), mag_source="bins", contaminants=False)
+    mb = pd.read_csv(tmp_path / "db_bins/protein_map.tsv", sep="\t")
+    assert set(mb["mag_or_bin"]) == {"MEGAHIT-MetaBAT2-S1.1", "MEGAHIT-MetaBAT2-S2.4"} and set(b["sample"]) >= {"S1", "S2"}
+    with pytest.raises(ValueError, match="no proteins for these samples"):
+        build(str(tmp_path / "x"), mag_results=str(res), samples=["S9"], contaminants=False)
+    with pytest.raises(ValueError, match="no protein files"):
+        (tmp_path / "empty_results").mkdir()
+        build(str(tmp_path / "y"), mag_results=str(tmp_path / "empty_results"), contaminants=False)

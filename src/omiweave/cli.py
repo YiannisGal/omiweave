@@ -222,6 +222,32 @@ def setup(install: str = typer.Option(None, "--install", help="comma-separated: 
                         f"FAILED: {k} (exit {code}; {detail}); last lines of the log:\n{tools.log_tail(k)}"))
 
 
+@app.command("protein-db")
+def protein_db(outdir: str = typer.Option(..., "-o", "--outdir", help="folder for the databases"),
+               mag: str = typer.Option(None, "--mag", help="nf-core/mag results folder: proteins per sample"),
+               source: str = typer.Option("assembly", "--source", help="assembly (all contigs; recommended) or bins "
+                                                                       "(MAGs only; each protein linked to its MAG)"),
+               fasta: list[str] = typer.Option(None, "--fasta", help="your own protein FASTA, added to every sample"),
+               uniprot: list[str] = typer.Option(None, "--uniprot", help="UniProt proteome ID (UP…) or query, added to "
+                                                                         "every sample"),
+               contaminants: str = typer.Option("crap", "--contaminants", help="crap (download), a FASTA path, or none"),
+               samples: str = typer.Option(None, "--samples", help="comma-separated: only these samples")):
+    """Build metaproteome search databases: one per sample (its own assembly or MAG proteins, plus shared proteomes
+    and contaminants) and one pooled, with a protein → sample/MAG map."""
+    from .protdb import build, warnings_for
+    cont: bool | str = {"crap": True, "none": False}.get(contaminants, contaminants)
+    try:
+        summ = build(outdir, mag_results=mag, mag_source=source, shared=list(fasta or []), uniprot=list(uniprot or []),
+                     contaminants=cont, samples=[x.strip() for x in samples.split(",")] if samples else None)
+    except (ValueError, RuntimeError) as e:
+        raise typer.BadParameter(str(e))
+    typer.echo(summ.to_string(index=False))
+    for w in warnings_for(summ):
+        typer.echo(f"warning: {w}")
+    typer.echo(f"Databases in {outdir}: <sample>.fasta per sample, all_samples.fasta pooled, protein_map.tsv. "
+               "Decoys are added by the search engine (quantms: --add_decoys).")
+
+
 @app.command()
 def validate(config: str):
     """Check a configuration; exit code 1 on errors."""

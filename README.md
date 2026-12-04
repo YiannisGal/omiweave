@@ -245,6 +245,10 @@ Docker/Singularity/Conda and the nf-core pipelines, and installs what is missing
 without administrator rights (Docker excepted). It can also download a ready Kraken2/Bracken database. Then *Run the
 pipelines → Run everything* starts the whole chain on that computer, with progress bars.
 
+**Metaproteomics:** `omiweave protein-db` builds a search database per sample from the sample's own assembly or MAGs
+(plus UniProt proteomes, your FASTA and the cRAP contaminants), a pooled one, and a map from every protein to its
+sample and MAG.
+
 **Unattended:** `omiweave auto reads.tsv -s samples.tsv -o out …` runs every pipeline, merges the results into one
 project, runs every analysis and writes the report, with `out/SUMMARY.md` saying how it went. `omiweave watch inbox/
 -s samples.tsv -o out …` does the same whenever new reads arrive in a folder (or from cron with `--once`).

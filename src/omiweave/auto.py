@@ -120,6 +120,16 @@ def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, prof
             one(d)
 
     done = {k: os.path.join(runs_dir, k, "results") for k, v in status["runs"].items() if v["state"] == "done"}
+    if "mag" in done:                 # metaproteome search databases from each sample's assembly (D-047)
+        from .protdb import build, warnings_for
+        try:
+            summ = build(os.path.join(outdir, "protein_db"), mag_results=done["mag"], mag_source="assembly")
+            status["protein_db"] = os.path.join(outdir, "protein_db")
+            status["notes"].append(f"metaproteome search databases: {len(summ) - 1} samples in {status['protein_db']}")
+            status["notes"] += warnings_for(summ)
+        except (ValueError, RuntimeError, OSError) as exc:
+            status["notes"].append(f"metaproteome search databases not built: {exc}")
+        save()
     if not done:
         status.update(finished=_now(), notes=status["notes"] + ["no pipeline finished: no project built"])
         save()
