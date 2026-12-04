@@ -30,6 +30,7 @@ def open_project(mdata, label: str, results_dir: str | None = None, project_dir:
     S["label"] = label
     S["results_dir"] = results_dir
     S["project_dir"] = project_dir or (os.path.dirname(results_dir.rstrip("/")) if results_dir else None)
+    ui.forget_results()
     S.pop("open_warnings", None)
     for k in ["group", "env", "rank"]:
         S.pop(k, None)
@@ -287,6 +288,23 @@ def page_overview() -> None:
 
 
 # -------------------------------------------------------------------- results page
+@st.cache_resource(max_entries=200, show_spinner=False)
+def _figure(path: str, mtime: float):
+    """A precomputed figure, read once per file version (shared by all sessions; not copied)."""
+    import plotly.io as pio
+    return pio.from_json(open(path, encoding="utf-8").read())
+
+
+@st.cache_data(max_entries=200, show_spinner=False)
+def _table(path: str, mtime: float) -> pd.DataFrame:
+    return pd.read_csv(path, sep="\t", index_col=0)
+
+
+@st.cache_data(show_spinner=False)
+def _index(path: str, mtime: float) -> list[dict]:
+    return json.load(open(path, encoding="utf-8"))
+
+
 def _entry_layer(e: dict) -> str:
     p = e.get("params", {})
     return p.get("layer") or (p.get("layers")[0] if e["section"] == "layers" and p.get("layers") else "integration")
@@ -303,7 +321,8 @@ def page_results() -> None:
         _run_offer(project(), "results_run")
         st.caption("On a server you can also run `omiweave run omiweave.yaml -o results` and open the results folder.")
         return
-    idx = json.load(open(os.path.join(res_dir, "results_index.json"), encoding="utf-8"))
+    ip = os.path.join(res_dir, "results_index.json")
+    idx = [dict(e) for e in _index(ip, os.path.getmtime(ip))]
     for e in idx:
         e["_layer"] = _entry_layer(e)
     where = ["integration"] + [x for x in project().mod if any(e["_layer"] == x for e in idx)]
@@ -325,11 +344,11 @@ def page_results() -> None:
             st.error(f"This analysis stopped with an error: {e.get('error')}")
         ui.show_text(e.get("summary", []), e.get("caveats", []))
         ui.how_to_read(e["analysis"])
-        import plotly.io as pio
         figs = {}
         for fp in e.get("figures", []):
+            full = os.path.join(res_dir, fp)
             try:
-                figs[os.path.splitext(os.path.basename(fp))[0]] = pio.from_json(open(os.path.join(res_dir, fp), encoding="utf-8").read())
+                figs[os.path.splitext(os.path.basename(fp))[0]] = _figure(full, os.path.getmtime(full))
             except Exception as exc:  # noqa: BLE001
                 st.caption(f"Figure {fp} could not be read: {exc}")
         ui.figures(figs, f"rf_{lay}_{pick}")
@@ -340,7 +359,7 @@ def page_results() -> None:
             if tp.endswith(".graphml"):
                 tables["graphml" + name[len("network"):]] = pd.DataFrame({"g": [open(full, encoding="utf-8").read()]})
             elif os.path.exists(full):
-                tables[name] = pd.read_csv(full, sep="\t", index_col=0)
+                tables[name] = _table(full, os.path.getmtime(full))
         ui.downloads(tables, f"res_{pick}_{lay}")
     if skipped:
         with st.expander(f"Not applicable to this layer ({len(skipped)})"):
@@ -365,17 +384,19 @@ def page_explore() -> None:
     ui.core(m, active=lay, compact=True)
     what = st.segmented_control("Analysis", ANALYSES, default="Composition", key="explore_what") or "Composition"
     group, env, perm, r = S.get("group"), S.get("env", []), S.get("perm", 199), rank_for(lay)
+    strata = S.get("strata")
     k = f"ex_{lay}_{what}_"
+    base = (group, tuple(env), perm, r, strata)          # every sidebar setting a result depends on
     if what == "Composition":
         top = st.slider("Taxa or features shown", 5, 30, 15, key=k + "top")
-        ui.show(lambda: comp.composition(m, lay, r, top, group), k)
+        ui.show(lambda: comp.composition(m, lay, r, top, group), k, (base, top))
     elif what == "Alpha diversity":
-        ui.show(lambda: diversity.alpha(m, lay, group, env, strata=S.get("strata")), k)
+        ui.show(lambda: diversity.alpha(m, lay, group, env, strata=strata), k, base)
     elif what == "Beta diversity":
         mets = st.multiselect("Distances", ["braycurtis", "jaccard", "aitchison", "weighted_unifrac", "unweighted_unifrac"],
                               default=["braycurtis", "aitchison"], key=k + "m")
-        if st.button("Compute beta diversity", type="primary", key=k + "b"):
-            ui.show(lambda: diversity.beta(m, lay, mets, group, perm, strata=S.get("strata")), k)
+        go = st.button("Compute beta diversity", type="primary", key=k + "b")
+        ui.show(lambda: diversity.beta(m, lay, mets, group, perm, strata=strata), k, (base, tuple(mets)), run=go)
     elif what == "Differential abundance":
         if not group:
             st.markdown('<div class="ox-skip">Choose groups to compare in the sidebar.</div>', unsafe_allow_html=True)
@@ -383,35 +404,38 @@ def page_explore() -> None:
         c1, c2 = st.columns(2)
         method = c1.segmented_control("Test", ["clr", "kruskal", "ancombc"], default="clr", key=k + "me") or "clr"
         prev = c2.slider("Present in at least this share of samples", 0.0, 1.0, 0.1, key=k + "p")
-        ui.show(lambda: comp.differential(m, lay, group, r, method, prev, strata=S.get("strata"), permutations=S["perm"]), k)
+        ui.show(lambda: comp.differential(m, lay, group, r, method, prev, strata=strata, permutations=perm), k,
+                (base, method, prev))
     elif what == "Core":
         c1, c2 = st.columns(2)
         pv = c1.slider("Present in at least this share of samples", 0.1, 1.0, 0.8, key=k + "pv")
         ab = c2.number_input("Minimum relative abundance", 0.0, 0.1, 0.001, format="%.4f", key=k + "ab")
-        ui.show(lambda: comp.core(m, lay, group, r, pv, ab), k)
+        ui.show(lambda: comp.core(m, lay, group, r, pv, ab), k, (base, pv, ab))
     elif what == "Biomarkers":
         if not group:
             st.markdown('<div class="ox-skip">Choose groups to compare in the sidebar.</div>', unsafe_allow_html=True)
             return
         lda = st.slider("Minimum LDA score", 1.0, 4.0, 2.0, 0.5, key=k + "l")
-        ui.show(lambda: comp.lefse(m, lay, group, r, lda, strata=S.get("strata")), k)
+        ui.show(lambda: comp.lefse(m, lay, group, r, lda, strata=strata), k, (base, lda))
     elif what == "Environment":
         unit = st.selectbox("Replicates of one environmental measurement", ["detect automatically", "every sample independent"]
                             + list(sample_table(m).columns), key=k + "u")
         unit = {"detect automatically": "auto", "every sample independent": "samples"}.get(unit, unit)
-        if st.button("Compute", type="primary", key=k + "b"):
-            ui.show(lambda: environment.environment(m, lay, env, r, permutations=perm, group=group, unit=unit), k)
+        go = st.button("Compute", type="primary", key=k + "b")
+        ui.show(lambda: environment.environment(m, lay, env, r, permutations=perm, group=group, unit=unit), k,
+                (base, unit), run=go)
     else:
         meta = sample_table(m)
         c1, c2, c3 = st.columns(3)
         col = c1.selectbox("Reference defined by", list(meta.columns), key=k + "c")
         vals = c2.multiselect("Reference value(s)", sorted(meta[col].dropna().astype(str).unique()), key=k + "v")
         subj = c3.selectbox("Subject or site (optional)", ["none"] + list(meta.columns), key=k + "sj")
-        if vals and st.button("Score samples", type="primary", key=k + "b"):
-            ref = {col: vals, "name": f"{col} = {', '.join(vals)}"}
-            if subj != "none":
-                ref["subject"] = subj
-            ui.show(lambda: diversity.reference_distance(m, lay, ref, r, group=group, env=env), k)
+        go = bool(vals) and st.button("Score samples", type="primary", key=k + "b")
+        ref = {col: vals, "name": f"{col} = {', '.join(vals)}"}
+        if subj != "none":
+            ref["subject"] = subj
+        ui.show(lambda: diversity.reference_distance(m, lay, ref, r, group=group, env=env), k,
+                (base, col, tuple(vals), subj), run=go)
 
 
 # ----------------------------------------------------------------------- guide page
@@ -464,10 +488,11 @@ def page_networks() -> None:
     if S.get("nw_last"):
         kw = S["nw_last"]
         r = S.get("rank", "genus")
+        env = S.get("env", [])
         ui.show(lambda: netw.network(m, kw["layers"], method=kw["method"], condition_on=kw["condition_on"],
                                      robustness_on=kw["robustness_on"], top_features=kw["top_features"],
                                      min_abs_r=kw["min_abs_r"], rank=None if r == "feature" else r,
-                                     env=S.get("env", []), seed=42), "nw_")
+                                     env=env, seed=42), "nw_", (repr(sorted(kw.items())), r, tuple(env)))
 
 
 # ---------------------------------------------------------------- integration page
@@ -487,23 +512,25 @@ def page_integration() -> None:
     perm = S.get("perm", 199)
     if what == "Concordance":
         sel = st.multiselect("Layers", layers, default=layers, key="in_c")
-        if st.button("Compare layers", type="primary"):
-            ui.show(lambda: integration.concordance(m, sel, perm), "in_c")
+        go = st.button("Compare layers", type="primary")
+        ui.show(lambda: integration.concordance(m, sel, perm), "in_c", (tuple(sel), perm), run=go)
     elif what == "Method comparison":
         c1, c2 = st.columns(2)
         a = c1.selectbox("First layer", layers, key="in_a")
         b = c2.selectbox("Second layer", layers, index=min(1, len(layers) - 1), key="in_b")
-        ui.show(lambda: integration.method_comparison(m, a, b, r_tax), "in_m")
+        ui.show(lambda: integration.method_comparison(m, a, b, r_tax), "in_m", (a, b, r_tax))
     elif what == "Taxon evidence":
-        ui.show(lambda: integration.taxon_evidence(m, r_tax), "in_t")
+        ui.show(lambda: integration.taxon_evidence(m, r_tax), "in_t", r_tax)
     elif what.startswith("Activity"):
-        ui.show(lambda: integration.activity(m), "in_act")
+        ui.show(lambda: integration.activity(m), "in_act", None)
     elif what == "MFA":
         sel = st.multiselect("Layers", layers, default=layers, key="in_mfa")
-        if st.button("Compute MFA", type="primary"):
-            ui.show(lambda: integration.mfa(m, sel, 5, None if r == "feature" else r, S.get("group")), "in_mfa")
+        go = st.button("Compute MFA", type="primary")
+        grp = S.get("group")
+        ui.show(lambda: integration.mfa(m, sel, 5, None if r == "feature" else r, grp), "in_mfa", (tuple(sel), r, grp),
+                run=go)
     else:
         sel = st.multiselect("Layers", layers, default=layers, key="in_mofa")
         k = st.slider("Factors", 2, 15, 5, key="in_k")
-        if st.button("Compute MOFA", type="primary"):
-            ui.show(lambda: integration.mofa(m, sel, k, None if r == "feature" else r), "in_mofa")
+        go = st.button("Compute MOFA", type="primary")
+        ui.show(lambda: integration.mofa(m, sel, k, None if r == "feature" else r), "in_mofa", (tuple(sel), k, r), run=go)

@@ -13,7 +13,7 @@ from . import ui
 S = st.session_state
 
 
-@st.cache_data(ttl=15, show_spinner="Checking this computer…")
+@st.cache_data(ttl=60, show_spinner="Checking this computer…")
 def _rows(nonce: int) -> list[dict]:
     return tools.check_all()
 

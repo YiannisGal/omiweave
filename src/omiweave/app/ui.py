@@ -218,23 +218,49 @@ def style_figure(fig):
     return fig
 
 
-def show(make, key: str = "") -> None:
-    """Run an analysis (zero-argument callable) and display its Result: summary, figures,
-    caveats (folded), tables with downloads. Analyses that do not apply say why."""
+_MAX_KEPT = 24          # results kept per session (oldest dropped first)
+
+
+def forget_results() -> None:
+    st.session_state.pop("_results", None)
+    for k in [k for k in st.session_state if str(k).startswith("_last_")]:
+        st.session_state.pop(k, None)
+
+
+def show(make, key: str = "", params=None, run: bool = True) -> None:
+    """Run an analysis (zero-argument callable) and display its Result: summary, figures, caveats (folded), tables
+    with downloads. Analyses that do not apply say why.
+    The result is kept for this session under (key, params): clicking a figure tab, a download or anything else
+    shows it again without recomputing, and results behind a button stay on the page. `params` must hold every
+    setting the result depends on. `run=False` (a button not pressed) shows a kept result only."""
     from omiweave.analysis import Skip
-    try:
-        with st.spinner("Computing…"):
-            res = make()
-    except Skip as why:
-        st.markdown(f'<div class="ox-skip">Not applicable here: {html.escape(str(why))}</div>', unsafe_allow_html=True)
-        return
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"This analysis stopped with an error: {type(exc).__name__}: {exc}")
+    store = st.session_state.setdefault("_results", {})
+    ck = f"{key}|{params!r}"
+    last = st.session_state.get(f"_last_{key}")
+    if ck not in store:
+        if not run:
+            if last and last in store:
+                st.caption("The settings changed since the last result: compute again to update it.")
+            return
+        try:
+            with st.spinner("Computing…"):
+                store[ck] = make()
+        except Skip as why:
+            store[ck] = Skip(str(why))
+        except Exception as exc:  # noqa: BLE001 - errors are shown, not kept, so a retry recomputes
+            st.error(f"This analysis stopped with an error: {type(exc).__name__}: {exc}")
+            return
+        while len(store) > _MAX_KEPT:
+            store.pop(next(iter(store)))
+    st.session_state[f"_last_{key}"] = ck
+    res = store[ck]
+    if isinstance(res, Skip):
+        st.markdown(f'<div class="ox-skip">Not applicable here: {html.escape(str(res))}</div>', unsafe_allow_html=True)
         return
     show_text(res.summary, res.caveats)
     how_to_read(res.name)
-    figures(res.figures, f"{key}{res.name}_{id(res)}")
-    downloads(res.tables, f"{key}{res.name}_{id(res)}")
+    figures(res.figures, f"{key}{res.name}")
+    downloads(res.tables, f"{key}{res.name}")
 
 
 FIGURE_NAMES = {"network": "All edges", "network_attraction": "Attraction", "network_repulsion": "Repulsion",

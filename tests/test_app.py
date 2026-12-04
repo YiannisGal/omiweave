@@ -352,3 +352,33 @@ def _setup_page():
     st.session_state["_pages"] = {}
     ui.inject_css()
     setup_page.page_setup()
+
+
+def test_results_are_kept_between_clicks():
+    """GUI optimisation: a computed result is kept for the session. A rerun with the same settings does not
+    recompute it, a result behind a button stays after the next interaction, and changing a setting asks to
+    compute again instead of showing an outdated result."""
+    import time
+    at = st_testing.AppTest.from_function(_page, args=("page_explore",), default_timeout=120)
+    at.run()
+    at.segmented_control(key="explore_what").set_value("Beta diversity").run()
+    assert not [m for m in at.markdown if "Bray" in m.value or "PERMANOVA" in m.value]
+    [b for b in at.button if b.label == "Compute beta diversity"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    n_kept = len(at.session_state["_results"])
+    t = time.time()
+    at.run()                                         # any other interaction: the result is still there, not recomputed
+    assert time.time() - t < 5
+    assert len(at.session_state["_results"]) == n_kept
+    assert [e for e in at.expander if e.label.startswith("Tables")]   # the result's tables are still shown
+    [w for w in at.multiselect if w.label == "Distances"][0].set_value(["jaccard"]).run()
+    assert [c for c in at.caption if "settings changed" in c.value]
+
+
+def test_integration_concordance_stays():
+    at = st_testing.AppTest.from_function(_page, args=("page_integration",), default_timeout=120)
+    at.run()
+    [b for b in at.button if b.label == "Compare layers"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    at.run()
+    assert [e for e in at.expander if e.label.startswith("Tables")]
