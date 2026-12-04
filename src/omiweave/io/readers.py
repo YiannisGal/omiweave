@@ -615,7 +615,82 @@ def read_melon(table, db: str | None = None, keep_samples=None, **_) -> Imported
     return Imported(values, var, "relative", [f"melon: {len(cols)} per-sample tables combined; relative abundances."])
 
 
-def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **_) -> Imported:
+COG_CATEGORIES = {
+    "J": "Translation, ribosomal structure and biogenesis", "A": "RNA processing and modification",
+    "K": "Transcription", "L": "Replication, recombination and repair", "B": "Chromatin structure and dynamics",
+    "D": "Cell cycle control, cell division, chromosome partitioning", "Y": "Nuclear structure",
+    "V": "Defense mechanisms", "T": "Signal transduction mechanisms", "M": "Cell wall/membrane/envelope biogenesis",
+    "N": "Cell motility", "Z": "Cytoskeleton", "W": "Extracellular structures",
+    "U": "Intracellular trafficking, secretion, and vesicular transport",
+    "O": "Posttranslational modification, protein turnover, chaperones", "X": "Mobilome: prophages, transposons",
+    "C": "Energy production and conversion", "G": "Carbohydrate transport and metabolism",
+    "E": "Amino acid transport and metabolism", "F": "Nucleotide transport and metabolism",
+    "H": "Coenzyme transport and metabolism", "I": "Lipid transport and metabolism",
+    "P": "Inorganic ion transport and metabolism", "Q": "Secondary metabolites biosynthesis, transport and catabolism",
+    "R": "General function prediction only", "S": "Function unknown",
+}
+
+
+def orf_functions(annotation: str, function: str, kofam: str = "threshold", min_tools: int = 2) -> tuple[pd.DataFrame, list[str]]:
+    """ORF → function map from a metatdenovo annotation summary (D-048): columns orf, function, weight (the share of
+    the ORF's reads given to that function; an ORF's weights sum to 1), description.
+    - ko (`*.kofamscan.tsv.gz`): KofamScan's own assignment rule, score ≥ the KO's threshold; KOs without a threshold
+      are not assigned; an ORF with several significant KOs gets the highest-scoring one. kofam='best' instead takes
+      the top hit whatever its score (`*.kofamscan-uniq.tsv.gz`, metatdenovo's n_kofamscan).
+    - cazy (`*.dbcan.tsv.gz`): families in 'Recommend Results' supported by ≥ `min_tools` of dbCAN's tools, eCAMI
+      suffix `_eN` removed; several families share the ORF's reads equally.
+    - cog (`*.emapper.tsv.gz`): COG_category letters; several letters share the ORF's reads equally."""
+    t = _read_table(annotation, dtype=str)
+    notes = []
+    if "orf" not in t.columns:
+        raise ValueError(f"{annotation}: no 'orf' column; not a metatdenovo annotation summary")
+    if function == "ko":
+        need = {"ko", "thrshld", "score"}
+        if not need <= set(t.columns):
+            raise ValueError(f"{annotation}: needs the columns ko, thrshld, score (KofamScan summary)")
+        t["score"] = pd.to_numeric(t["score"], errors="coerce")
+        thr = pd.to_numeric(t["thrshld"], errors="coerce")
+        if kofam == "best":
+            t = t.sort_values("score", ascending=False).drop_duplicates("orf")
+            notes.append("KO = top KofamScan hit per ORF without its threshold (as metatdenovo's n_kofamscan): "
+                         "many such hits are below the KO's calibrated threshold.")
+        else:
+            n_hits = len(t)
+            t = t[thr.notna() & (t["score"] >= thr)].sort_values("score", ascending=False).drop_duplicates("orf")
+            notes.append(f"KO = KofamScan hits with score ≥ the KO's threshold ({len(t)} ORFs of {n_hits} hit rows); "
+                         "KOs without a threshold are not assigned; one KO per ORF (highest score).")
+        m = pd.DataFrame({"orf": t["orf"], "function": t["ko"], "weight": 1.0,
+                          "description": t.get("ko_definition", "")})
+    elif function == "cazy":
+        col = "Recommend Results"
+        if col not in t.columns:
+            raise ValueError(f"{annotation}: no '{col}' column (dbCAN summary)")
+        tools = pd.to_numeric(t.get("#ofTools"), errors="coerce").fillna(0)
+        t = t[(tools >= min_tools) & t[col].notna() & (t[col] != "-")]
+        rows = []
+        for orf, rec in zip(t["orf"], t[col]):
+            fams = sorted({re.sub(r"_e\d+$", "", f.strip()) for f in str(rec).split("|") if f.strip() and f.strip() != "-"})
+            rows += [(orf, f, 1 / len(fams), "") for f in fams]
+        m = pd.DataFrame(rows, columns=["orf", "function", "weight", "description"])
+        notes.append(f"CAZy families supported by at least {min_tools} dbCAN tools (eCAMI suffixes removed); several "
+                     "families share an ORF's reads equally.")
+    elif function == "cog":
+        if "COG_category" not in t.columns:
+            raise ValueError(f"{annotation}: no 'COG_category' column (eggNOG-mapper summary)")
+        rows = []
+        for orf, cat in zip(t["orf"], t["COG_category"]):
+            letters = [c for c in str(cat) if c in COG_CATEGORIES]
+            rows += [(orf, c, 1 / len(letters), COG_CATEGORIES[c]) for c in letters]
+        m = pd.DataFrame(rows, columns=["orf", "function", "weight", "description"])
+        notes.append("COG functional categories from eggNOG-mapper; an ORF with several letters shares its reads "
+                     "equally.")
+    else:
+        raise ValueError(f"unknown function '{function}' (ko, cazy or cog)")
+    return m, notes
+
+
+def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, annotation: str | None = None,
+                     function: str | None = None, kofam: str = "threshold", min_tools: int = 2, **_) -> Imported:
     """nf-core/metatdenovo summary counts `summary_tables/<assembly>.<set>.counts.tsv.gz` (set = ORF caller,
     locus_consolidate or protein_consolidate_<id>). The table is long (orf, sample, count, tpm; zeros omitted) and is
     pivoted to ORF × sample on `count`, missing = 0 (ST-024 M2). `stats` = `<assembly>.<set>.overall_stats.tsv.gz`
@@ -647,8 +722,28 @@ def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **
     var = df.drop_duplicates("orf").set_index("orf")[ann].reindex(values.index)
     var = var.rename(columns={"chr": "contig"})
     notes = [f"metatdenovo counts ({os.path.basename(table)}): long table pivoted to {values.shape[0]} ORFs × "
-             f"{values.shape[1]} samples; ORFs without reads in a sample are 0. Features are ORFs: without a "
-             "function annotation they are not comparable across assemblies."] + notes_pre
+             f"{values.shape[1]} samples; ORFs without reads in a sample are 0."
+             + ("" if function else " Features are ORFs: without a function annotation they are not comparable "
+                                    "across assemblies.")] + notes_pre
+    if function:                     # sum the ORFs' reads per function (D-048)
+        fmap, fnotes = orf_functions(annotation, function, kofam, min_tools)
+        shared = values.index.intersection(fmap["orf"].unique())
+        if not len(shared):
+            raise ValueError(f"{annotation}: none of its ORF IDs is in {os.path.basename(table)} (first ORF in the "
+                             f"counts: {values.index[0]}, in the annotation: {fmap['orf'].iloc[0] if len(fmap) else '-'})")
+        w = fmap[fmap["orf"].isin(shared)]
+        long = values.loc[w["orf"]].mul(w["weight"].to_numpy(), axis=0)
+        long.index = w["function"].to_numpy()
+        fvalues = long.groupby(level=0).sum()
+        share = (fvalues.sum() / values.sum()).replace([np.inf], np.nan).dropna()
+        notes += fnotes + [f"{len(shared)} of {len(values)} ORFs have a {function.upper()} assignment; they carry "
+                           f"{share.median():.0%} of the reads per sample (median; range {share.min():.0%}–"
+                           f"{share.max():.0%}). Values are reads on assigned ORFs: shares are of assigned reads."]
+        desc = w.drop_duplicates("function").set_index("function")["description"].replace("", np.nan)
+        var = pd.DataFrame({"description": desc.reindex(fvalues.index)}, index=fvalues.index)
+        values = fvalues
+        if (values.to_numpy() <= 0).all():
+            raise EmptyLayer(f"{annotation}: no {function} assignment with reads")
     info = None
     if stats:
         st = _read_table(stats, dtype={"sample": str}).set_index("sample")
@@ -660,7 +755,7 @@ def read_metatdenovo(table: str, stats: str | None = None, keep_samples=None, **
             if len(share):
                 notes.append(f"Reads assigned to ORFs: {share.median():.0%} of trimmed reads per sample (median; "
                              f"range {share.min():.0%}–{share.max():.0%}).")
-    return Imported(values, var, "counts", notes, info)
+    return Imported(values, var, "estimated_counts" if function else "counts", notes, info)
 
 
 def _mztab_sections(path: str) -> tuple[dict, list[str], list[list[str]]]:

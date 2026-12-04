@@ -63,7 +63,7 @@ or `--which sediment`) contain complete examples.
 
 | Key | Meaning |
 |---|---|
-| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `taxpasta` (nf-core/taxprofiler standardised tables; option `level`), `melon` (per-sample tables, list), `coverm`, `mag_depths` (nf-core/mag bin depths), `featurecounts`, `salmon`, `metatdenovo` (option `stats`: overall_stats file), `maxquant`, `fragpipe`, `mztab` (option `design`: OpenMS experimental design), `humann` |
+| `format` | reader: `emu`/`ont16s`, `otu_table`/`feature_table`/`ko_table`/`gene_table`/`metabolite_table`, `bracken`, `metaphlan`, `taxpasta` (nf-core/taxprofiler standardised tables; option `level`), `melon` (per-sample tables, list), `coverm`, `mag_depths` (nf-core/mag bin depths), `featurecounts`, `salmon`, `metatdenovo` (options `stats`: overall_stats file; `annotation` + `function`: ko, cazy or cog; `kofam`: threshold (default) or best; `min_tools`: dbCAN tools, default 2), `maxquant`, `fragpipe`, `mztab` (option `design`: OpenMS experimental design), `humann` |
 | `table` | the table; `.gz` is read directly. `coverm` and `bracken` also accept a list or a glob of per-sample files |
 | `omic`, `assay`, `feature_type`, `platform`, `read_type` | layer descriptors; they decide which methods are valid (compositional → CLR/Aitchison; intensities → log2, missing ≠ 0; Chao1/ACE/Faith only on integer counts) |
 | `marker`, `target` | what the layer measures, e.g. `16S` / `Prokaryotes`, `ITS` / `Fungi`, `shotgun`. Layers with different amplicon markers or non-overlapping targets are not compared in `method_comparison` (D-016) |

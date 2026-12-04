@@ -24,7 +24,7 @@ results folder* in the app) looks for the documented outputs of nf-core/ampliseq
 or `dada2/ASV_table.tsv`; taxonomy from QIIME 2 if it ran, otherwise DADA2's `dada2/ASV_tax_species.<db>.tsv` or `ASV_tax.<db>.tsv`, which use the same ASV IDs), nf-core/taxprofiler
 (`bracken/<db>/bracken_<db>_combined_reports.txt`, `metaphlan/metaphlan_<db>_combined_reports.txt`, and `taxpasta/<tool>_<db>.tsv` for the other profilers, e.g. Kraken2, Kaiju, Centrifuge, mOTUs, KMCP, ganon; format `taxpasta`; `sylph/sylph_<db>_combined_reports.tsv`, read as MetaPhlAn with read-file columns mapped to samples through the samplesheet; `melon/<db>/<sample>_<db>/*.tsv`, format `melon`), nf-core/mag
 (`GenomeBinning/depths/bins/bin_depths_summary.tsv`, `GenomeBinning/QC/checkm2_summary.tsv`,
-`Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), nf-core/metatdenovo (`summary_tables/<assembly>.locus_consolidate.counts.tsv.gz`, else the ORF caller's table, + `overall_stats`; format `metatdenovo`; samples merged from several runs, written as `<sample>_1`, are renamed back), nf-core/quantms (`proteomicslfq/*_openms.mzTab` with the experimental design from `pipeline_info/`; format `mztab`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
+`Taxonomy/GTDB-Tk/gtdbtk_summary.tsv`; format `mag_depths`), nf-core/metatdenovo (`summary_tables/<assembly>.locus_consolidate.counts.tsv.gz`, else the ORF caller's table, + `overall_stats`; format `metatdenovo`; samples merged from several runs, written as `<sample>_1`, are renamed back), function layers from its annotation summaries: `<assembly>.<set>.kofamscan.tsv.gz` → KO (score ≥ the KO's threshold), `dbcan.tsv.gz` → CAZy families (≥ 2 tools), `emapper.tsv.gz` → COG categories; reads of each ORF summed per function, D-048), nf-core/quantms (`proteomicslfq/*_openms.mzTab` with the experimental design from `pipeline_info/`; format `mztab`), Emu (`emu-combined-<rank>-counts.tsv`) and HUMAnN
 joined tables, and recognises other tables by their content. With `-w <folder>` it writes a project file; the sample
 table is `-s samples.tsv`, or, if not given, taken from the run itself: the nf-core run parameters
 (`pipeline_info/params_*.json`) point to the samplesheet and, for nf-core/ampliseq, to the `--metadata` table (ID
@@ -99,5 +99,5 @@ the assemblies whenever its mag run finishes (`<out>/protein_db/`).
 - quantms: the current nf-core release (1.2.0, 2023) runs only with Nextflow < 24 (`NXF_VER=23.10.1 nextflow run …`).
   It writes no MSstats protein table; OmiWeave reads the protein abundances from the mzTab file. `prepare` does not
   write quantms runs yet.
-- metatdenovo: the ORF counts carry no function until eggNOG/KOfam tables are imported (not yet: their layout was not in
-  the test output). Analyses run at ORF level.
+- metatdenovo: function layers need its annotation steps (`--skip_kofamscan false --skip_dbcan false --skip_eggnog false`);
+  their databases take about 62 GB (eggNOG 48, KOfam 7.3, dbCAN 7.0) and the KOfam host is slow (ST-027).

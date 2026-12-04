@@ -125,12 +125,22 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
             merged = {f"{s}_1": s for s, n in sheet_samples.items() if n > 1}   # multi-run samples get '_1' (ST-024 M8)
             opts = {"sample_rename": merged} if merged else {}
             others = sorted(set(sets) - {pick})
+            ann = _metatdenovo_annotations(folder, asm, pick, sets)
             add(Found("nf-core/metatdenovo", "metatdenovo", _slug(f"mt_{asm}"),
                       {"table": sets[pick], "stats": stats if os.path.isfile(stats) else None},
                       f"assembly {asm}, ORFs from {pick}" + (f"; other feature sets not used: {', '.join(others)}"
                                                               if others else "")
-                      + ". No function annotation imported yet (eggNOG/KOfam tables).", options=opts))
+                      + (f"; function layers: {', '.join(ann)}" if ann else "; no function annotation tables (run "
+                         "metatdenovo with KofamScan, dbCAN or eggNOG-mapper)") + ".", options=opts))
+            for fn, (path, from_set) in ann.items():   # one layer per annotation, ORF reads summed per function (D-048)
+                add(Found("nf-core/metatdenovo", "metatdenovo", _slug(f"mt_{asm}_{fn}"),
+                          {"table": sets[pick], "annotation": path},
+                          {"ko": "KEGG orthologs (KofamScan, score ≥ threshold)", "cazy": "CAZy families (dbCAN, ≥ 2 "
+                           "tools)", "cog": "COG categories (eggNOG-mapper)"}[fn]
+                          + (f"; annotations of {from_set}, same ORF IDs as {pick}" if from_set != pick else ""),
+                          options={**opts, "function": fn, "feature_type": "function"}))
             used.update(files)
+            used.update(_all(folder, "**/summary_tables/*.tsv.gz"))
         used.update(_all(folder, "**/featurecounts/*.featureCounts.tsv"))
     # ---- nf-core/quantms (ST-024): proteomicsLFQ mzTab, assays named via the experimental design
     for p in _all(folder, "**/proteomicslfq/*.mzTab"):
@@ -277,6 +287,21 @@ def _header(path: str) -> str:
             return fh.readline().lower()
     except (OSError, UnicodeDecodeError, EOFError):
         return ""
+
+
+def _metatdenovo_annotations(folder: str, asm: str, pick: str, sets: dict[str, str]) -> dict[str, tuple[str, str]]:
+    """{function: (annotation table, set it belongs to)} for the chosen ORF set. locus_consolidate has no annotation
+    tables; its ORF IDs are the ORF caller's (ST-027 G2), so the caller's annotations are used for it."""
+    tables = {"ko": "kofamscan", "cazy": "dbcan", "cog": "emapper"}
+    order = [pick] + ([s for s in sets if not s.startswith(("locus_", "protein_"))] if pick == "locus_consolidate" else [])
+    out = {}
+    for fn, tool in tables.items():
+        for set_ in order:
+            p = _one(folder, f"**/summary_tables/{asm}.{set_}.{tool}.tsv.gz")
+            if p:
+                out[fn] = (p, set_)
+                break
+    return out
 
 
 def _sheet_samples(path: str | None) -> dict[str, int]:

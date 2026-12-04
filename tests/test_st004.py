@@ -1636,3 +1636,51 @@ def test_protein_databases_per_sample(tmp_path):
     with pytest.raises(ValueError, match="no protein files"):
         (tmp_path / "empty_results").mkdir()
         build(str(tmp_path / "y"), mag_results=str(tmp_path / "empty_results"), contaminants=False)
+
+
+def test_metatdenovo_function_layers(tmp_path):
+    """D-048 (ST-027): metatdenovo ORF reads summed per function. KO: score ≥ the KO's threshold only, no threshold =
+    not assigned, the highest-scoring significant KO per ORF; CAZy: ≥ 2 dbCAN tools, eCAMI suffix removed, several
+    families share the reads; COG: letters share the reads. locus_consolidate uses the ORF caller's annotations."""
+    from omiweave.upstream import scan
+    res = tmp_path / "results"
+    (res / "summary_tables").mkdir(parents=True)
+    counts = pd.DataFrame({"orf": ["k1_1", "k1_1", "k2_1", "k3_1", "k3_1"], "chr": ["k1", "k1", "k2", "k3", "k3"],
+                           "start": 1, "end": 300, "strand": "+", "length": 300,
+                           "sample": ["S1", "S2", "S1", "S1", "S2"], "count": [10, 20, 7, 4, 6], "tpm": 1.0})
+    for set_ in ("prodigal", "locus_consolidate"):
+        counts.to_csv(res / f"summary_tables/megahit.{set_}.counts.tsv.gz", sep="\t", index=False)
+    pd.DataFrame({"orf": ["k1_1", "k1_1", "k2_1", "k3_1"], "ko": ["K00001", "K00002", "K00003", "K00004"],
+                  "thrshld": ["50", "30", "", "100"], "score": [80, 90, 200, 20], "evalue": 1e-20,
+                  "ko_definition": ["alpha", "beta", "gamma", "delta"]}).to_csv(
+        res / "summary_tables/megahit.prodigal.kofamscan.tsv.gz", sep="\t", index=False)
+    pd.DataFrame({"orf": ["k1_1", "k2_1"], "EC#": "-", "dbCAN_hmm": "-", "dbCAN_sub": "-", "DIAMOND": "-",
+                  "#ofTools": [3, 1], "Recommend Results": ["GH29_e171|CBM32_e372", "GT2"], "Substrate": "-"}).to_csv(
+        res / "summary_tables/megahit.prodigal.dbcan.tsv.gz", sep="\t", index=False)
+    pd.DataFrame({"orf": ["k1_1", "k3_1"], "COG_category": ["KT", "-"], "KEGG_ko": ["ko:K00002", "-"]}).to_csv(
+        res / "summary_tables/megahit.prodigal.emapper.tsv.gz", sep="\t", index=False)
+    found, notes = scan(str(res))
+    by = {f.name: f for f in found}
+    assert set(by) == {"mt_megahit", "mt_megahit_ko", "mt_megahit_cazy", "mt_megahit_cog"}, list(by)
+    assert by["mt_megahit_ko"].files["annotation"].endswith("megahit.prodigal.kofamscan.tsv.gz")
+    assert by["mt_megahit_ko"].files["table"].endswith("locus_consolidate.counts.tsv.gz")
+    pd.DataFrame({"sample_id": ["S1", "S2"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    from omiweave.wizard import layer_entry, make_config, save_config
+    layers = {f.name: layer_entry(f.dtype, f.files, options=f.options) for f in found}
+    cfg = load_config(save_config(make_config("x", str(tmp_path / "samples.tsv"), "sample_id", [], [], layers,
+                                              base=str(tmp_path)), str(tmp_path)))
+    m = build_project(cfg)
+    ko = m.mod["mt_megahit_ko"]
+    assert list(ko.var_names) == ["K00002"] and ko.var.loc["K00002", "description"] == "beta"
+    assert ko.to_df().loc["S1", "K00002"] == 10 and ko.uns["omiweave"]["feature_type"] == "function"
+    assert any("1 of 3 ORFs have a KO assignment" in n for n in ko.uns["omiweave"]["notes"])
+    cz = m.mod["mt_megahit_cazy"].to_df()
+    assert sorted(cz.columns) == ["CBM32", "GH29"] and cz.loc["S2", "GH29"] == 10       # 20 reads shared by 2 families
+    cog = m.mod["mt_megahit_cog"]
+    assert cog.to_df().loc["S1", "K"] == 5 and cog.var.loc["T", "description"] == "Signal transduction mechanisms"
+    assert cog.uns["omiweave"]["kind"] == "estimated_counts"
+    from omiweave.io.readers import read_metatdenovo
+    best = read_metatdenovo(str(res / "summary_tables/megahit.prodigal.counts.tsv.gz"),
+                            annotation=str(res / "summary_tables/megahit.prodigal.kofamscan.tsv.gz"), function="ko",
+                            kofam="best")
+    assert sorted(best.values.index) == ["K00002", "K00003", "K00004"]                 # top hit per ORF, no threshold
