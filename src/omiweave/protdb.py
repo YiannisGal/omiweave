@@ -49,22 +49,48 @@ def read_fasta(path: str) -> Iterator[tuple[str, str]]:
         yield head, "".join(seq).replace("*", "")
 
 
-def mag_proteins(results: str, which: str = "assembly") -> dict[str, list[tuple[str, str]]]:
+def _bin_sample(rest: str, known: set[str]) -> str:
+    """The sample of a bin from the part of its name after '<assembler>-<binner>-': MetaBAT2 'S1.3', MaxBin2 'S1.001',
+    CONCOCT / SemiBin2 'S1_0' (ST-030 G2). With known sample names the longest matching one wins (names may contain
+    '_' or '.'); otherwise the trailing bin number is removed."""
+    hits = [s for s in known if rest == s or rest.startswith(s + ".") or rest.startswith(s + "_")]
+    if hits:
+        return max(hits, key=len)
+    return re.sub(r"[._]\d+$", "", rest)
+
+
+def mag_proteins(results: str, which: str = "assembly", known: set[str] | None = None) -> dict[str, list[tuple[str, str]]]:
     """{sample: [(file, tag)]} from an nf-core/mag results folder. which='assembly': Prodigal on each assembly (all
-    contigs, binned or not); which='bins': Prokka on each bin (only binned genomes, but each protein knows its MAG)."""
+    contigs, binned or not; one file per assembler, e.g. MEGAHIT and SPAdes, both used); which='bins': Prokka on each
+    bin (only binned genomes, but each protein knows its MAG). Layouts: mag 5.5 writes
+    Annotation/Prodigal/<assembler>/<sample>/<assembler>-<sample>_prodigal.faa.gz (ST-028 A1, ST-030 G1); the docs show
+    Annotation/Prodigal/<assembler>-<sample>.faa.gz; both are read."""
     out: dict[str, list[tuple[str, str]]] = {}
-    if which == "assembly":
-        for p in sorted(glob.glob(os.path.join(results, "**", "Annotation", "Prodigal", "*.faa*"), recursive=True)):
-            stem = re.sub(r"\.faa(\.gz)?$", "", os.path.basename(p))
+    for p in sorted(glob.glob(os.path.join(results, "**", "Annotation", "Prodigal", "**", "*.faa*"), recursive=True)):
+        if which != "assembly":
+            break
+        rel = os.path.relpath(p, p[: p.index(os.sep + "Prodigal" + os.sep) + len("/Prodigal/")]).split(os.sep)
+        stem = re.sub(r"(_prodigal)?\.faa(\.gz)?$", "", os.path.basename(p))
+        if len(rel) >= 3:                                   # <assembler>/<sample>/<file>
+            assembler, sample = rel[-3], rel[-2]
+        else:                                               # <assembler>-<sample>.faa.gz
             assembler, _, sample = stem.partition("-")
-            if sample:
-                out.setdefault(sample, []).append((p, stem))
-    else:
-        for p in sorted(glob.glob(os.path.join(results, "**", "Annotation", "Prokka", "*", "*", "*.faa"), recursive=True)):
-            bin_name = os.path.basename(os.path.dirname(p))
-            m = re.match(r"^[^-]+-[^-]+-(.+?)\.\d+$", bin_name) or re.match(r"^[^-]+-[^-]+-(.+)$", bin_name)
-            sample = m.group(1) if m else bin_name
-            out.setdefault(sample, []).append((p, bin_name))
+        if sample:
+            out.setdefault(sample, []).append((p, f"{assembler}-{sample}"))
+    if which == "assembly":
+        return out
+    known = set(known or []) | set(mag_proteins(results, "assembly"))
+    for d in sorted(glob.glob(os.path.join(results, "**", "Annotation", "Prokka", "*", "*"), recursive=True)):
+        if not os.path.isdir(d):
+            continue
+        bin_name = os.path.basename(d)
+        faa = [f for f in glob.glob(os.path.join(d, "*.faa")) if ".tmp." not in os.path.basename(f)]  # ST-030 G5
+        if not faa:
+            continue
+        faa.sort(key=lambda f: (not os.path.basename(f)[:-4].endswith(bin_name), f))
+        parts = bin_name.split("-", 2)
+        sample = _bin_sample(parts[2] if len(parts) == 3 else bin_name, known)
+        out.setdefault(sample, []).append((faa[0], bin_name))
     return out
 
 
@@ -99,9 +125,9 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
     with proteins, or 'all' when there are only shared sources). Returns the summary table."""
     os.makedirs(outdir, exist_ok=True)
     cache = cache or os.path.join(outdir, "downloads")
-    per_sample = mag_proteins(mag_results, mag_source) if mag_results else {}
+    per_sample = mag_proteins(mag_results, mag_source, set(samples or [])) if mag_results else {}
     if mag_results and not per_sample:
-        where = "Annotation/Prodigal/*.faa.gz" if mag_source == "assembly" else "Annotation/Prokka/*/*/*.faa"
+        where = "Annotation/Prodigal/…/*.faa.gz" if mag_source == "assembly" else "Annotation/Prokka/<assembler>/<bin>/*.faa"
         raise ValueError(f"no protein files ({where}) in {mag_results}: was the mag run made with protein "
                          f"prediction? Try the other source ('assembly' or 'bins').")
     if samples:
@@ -123,6 +149,7 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
         per_sample = {"all": []}
 
     rows, maps = [], []
+    shared_listed: set[str] = set()
     pooled_seen: set[bytes] = set()
     pooled = open(os.path.join(outdir, "all_samples.fasta"), "w", encoding="utf-8")
     for sample, files in per_sample.items():
@@ -152,7 +179,11 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
                     fh.write(f">{acc} {head[len(orig):].strip()}\n".rstrip() + "\n")
                     for i in range(0, len(seq), 60):
                         fh.write(seq[i:i + 60] + "\n")
-                    maps.append((acc, sample, source, tag if source.startswith("mag") else "", orig, h.hex()))
+                    if source.startswith("mag"):
+                        maps.append((acc, sample, source, tag, orig, h.hex()))
+                    elif acc not in shared_listed:      # shared and contaminant proteins once, sample '*' (ST-030 G3)
+                        shared_listed.add(acc)
+                        maps.append((acc, "*", source, "", orig, h.hex()))
                     if h not in pooled_seen:
                         pooled_seen.add(h)
                         pooled.write(f">{acc}\n{seq}\n")

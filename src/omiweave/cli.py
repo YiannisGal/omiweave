@@ -179,10 +179,12 @@ def watch(inbox: str = typer.Argument(..., help="folder where new FASTQ files (o
     """Watch a folder: when new reads have arrived and nothing changed for --settle minutes (or a file named READY
     appears), run `omiweave auto` on all reads there. Work already done is reused (Nextflow -resume)."""
     from .auto import watch as do_watch
-    do_watch(inbox, samples, outdir, data=data, platform=platform, settle_minutes=settle, interval_minutes=interval,
+    last = do_watch(inbox, samples, outdir, data=data, platform=platform, settle_minutes=settle, interval_minutes=interval,
              once=once, profile=profile, nextflow_args=["-c", os.path.abspath(nf_config)] if nf_config else [],
              log=typer.echo, **_prepare_opts(databases, taxonomy_dir, primer_fwd, primer_rev, skip_cutadapt,
                                              amplicon_db, pipelines, sylph_taxonomy))
+    if once and last is not None and not last["ok"]:
+        raise typer.Exit(1)                     # cron/systemd see a failed run (ST-028 W3)
 
 
 @app.command()

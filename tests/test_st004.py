@@ -1283,6 +1283,7 @@ def test_prepare_nfcore_runs(tmp_path):
     tl = pd.read_csv(out / "taxprofiler_long/samplesheet.csv", keep_default_na=False)
     assert list(tl.instrument_platform) == ["OXFORD_NANOPORE"] and tl.fastq_2[0] == ""
     assert "run_bracken: true" in (out / "taxprofiler_long/params.yaml").read_text()
+    assert "run_kraken2: true" in (out / "taxprofiler_long/params.yaml").read_text()   # Bracken needs Kraken2 (ST-029)
     assert any("bracken do not run on nanopore" in n for n in notes)
     m = pd.read_csv(out / "mag/samplesheet.csv", keep_default_na=False)
     assert list(m.columns) == ["sample", "run", "group", "short_reads_1", "short_reads_2", "long_reads",
@@ -1532,7 +1533,7 @@ def _fake_nextflow(run_dir, args, profile, log):
     if kind == "mag":
         return 1
     if kind == "ampliseq":
-        os.makedirs(os.path.join(res, "dada2"))
+        os.makedirs(os.path.join(res, "dada2"), exist_ok=True)
         asv = [f"h{i}" for i in range(12)]
         t = pd.DataFrame(rng.poisson(30, (12, len(samples))), index=asv, columns=samples)
         t.index.name = "ASV_ID"
@@ -1541,7 +1542,7 @@ def _fake_nextflow(run_dir, args, profile, log):
                       "Genus": [f"G{i % 6}" for i in range(12)]}).to_csv(
             os.path.join(res, "dada2/ASV_tax_species.silva.tsv"), sep="\t", index=False)
     else:
-        os.makedirs(os.path.join(res, "bracken"))
+        os.makedirs(os.path.join(res, "bracken"), exist_ok=True)
         b = pd.DataFrame({"name": [f"Species {i}" for i in range(8)], "taxonomy_id": range(100, 108),
                           "taxonomy_lvl": "S"})
         for s in samples:
@@ -1576,6 +1577,8 @@ def test_auto_reads_to_report_and_watch(tmp_path):
     assert sorted(l.name for l in cfg.layers) == ["amplicon", "bracken_db1"] and cfg.groups == ["site"]
     assert json.load(open(out / "status.json"))["runs"]["mag"]["exit_code"] == 1
     assert "| mag | failed (exit 1)" in (out / "SUMMARY.md").read_text()
+    summary = (out / "SUMMARY.md").read_text()
+    assert "## Layers" in summary and "- amplicon: 6 samples × " in summary      # per-layer shapes (ST-028 A4)
     # watch: an inbox of paired reads; S7 is not in the sample table yet
     inbox = tmp_path / "inbox"
     inbox.mkdir()
@@ -1598,6 +1601,41 @@ def test_auto_reads_to_report_and_watch(tmp_path):
     assert "waiting until nothing changes" in logs[-1]
 
 
+def test_watch_retries_and_picks_up_late_samples(tmp_path, monkeypatch):
+    """ST-028 W1–W5: a relative inbox path works; a failed run is not marked processed and is repeated after a change
+    or READY; a sample added to the sample table later is run then; a quiet check logs 'nothing new'."""
+    from omiweave.auto import watch
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "inbox").mkdir()
+    for smp in ("S1", "S2", "S3", "S7"):
+        for r in ("R1", "R2"):
+            (tmp_path / "inbox" / f"{smp}_{r}_001.fastq.gz").write_bytes(b"")
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3"], "site": ["A", "A", "B"]}).to_csv("samples.tsv", sep="\t", index=False)
+    pd.DataFrame({"tool": ["bracken"], "db_name": ["db1"], "db_params": [""], "db_path": ["/db"]}).to_csv("db.csv", index=False)
+    calls = []
+
+    def failing(run_dir, args, profile, log):        # the pipeline fails the first time
+        calls.append(run_dir)
+        return 1 if len(calls) == 1 else _fake_nextflow(run_dir, args, profile, log)
+
+    logs = []
+    kw = dict(settle_minutes=0, once=True, log=logs.append, execute=failing, databases="db.csv", pipelines=["taxprofiler"])
+    w = watch("inbox", "samples.tsv", "w", **kw)                         # relative paths (W1)
+    assert w["runs"]["taxprofiler_short"]["state"] == "failed"
+    assert watch("inbox", "samples.tsv", "w", **kw) is None and "nothing new" in logs[-1]   # W5; no endless retries
+    (tmp_path / "inbox/READY").write_text("")
+    w = watch("inbox", "samples.tsv", "w", **kw)                         # READY repeats the failed run (W2)
+    assert w["runs"]["taxprofiler_short"]["state"] == "done" and not (tmp_path / "inbox/READY").exists()
+    assert watch("inbox", "samples.tsv", "w", **kw) is None and "S7" in logs[-1]
+    import time
+    time.sleep(1.1)                                                      # a new modification time
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S7"], "site": ["A", "A", "B", "B"]}).to_csv(
+        "samples.tsv", sep="\t", index=False)
+    w = watch("inbox", "samples.tsv", "w", **kw)                         # S7 now in the table: run (W4)
+    assert w is not None and set(pd.read_csv("w/reads_used.tsv", sep="\t")["sample"]) == {"S1", "S2", "S3", "S7"}
+    assert watch("inbox", "samples.tsv", "w", **kw) is None
+
+
 def test_protein_databases_per_sample(tmp_path):
     """D-047: one search database per sample from its own assembly proteins (or its MAGs), shared proteomes and
     contaminants added to each, identical sequences once, a pooled database, a protein → sample/MAG map; missing
@@ -1606,14 +1644,21 @@ def test_protein_databases_per_sample(tmp_path):
     from omiweave.protdb import build, read_fasta
     res = tmp_path / "mag"
     (res / "Annotation/Prodigal").mkdir(parents=True)
+    (res / "Annotation/Prodigal/MEGAHIT/S2").mkdir(parents=True)
+    files = {"S1": "MEGAHIT-S1.faa.gz",                                  # layout in the docs
+             "S2": "MEGAHIT/S2/MEGAHIT-S2_prodigal.faa.gz"}              # layout mag 5.5 writes (ST-030 G1)
     for smp, seqs in {"S1": ["MKLV*", "MAAA", "MSHARED"], "S2": ["MPPP", "MSHARED"]}.items():
-        with gzip.open(res / f"Annotation/Prodigal/MEGAHIT-{smp}.faa.gz", "wt") as fh:
+        with gzip.open(res / "Annotation/Prodigal" / files[smp], "wt") as fh:
             for i, q in enumerate(seqs):
                 fh.write(f">k141_{i}_1 # 1 # 300 # 1\n{q}\n")
     for b, seqs in {"MEGAHIT-MetaBAT2-S1.1": ["MKLV"], "MEGAHIT-MetaBAT2-S2.4": ["MPPP"]}.items():
         d = res / "Annotation/Prokka/MEGAHIT" / b
         d.mkdir(parents=True)
-        (d / f"MEGAHIT-MetaBAT2-{b}.faa").write_text("".join(f">PROKKA_{i:05d} hypothetical\n{q}\n" for i, q in enumerate(seqs)))
+        (d / f"{b}.faa").write_text("".join(f">PROKKA_{i:05d} hypothetical\n{q}\n" for i, q in enumerate(seqs)))
+    d = res / "Annotation/Prokka/MEGAHIT/MEGAHIT-CONCOCT-S2_0"            # CONCOCT bins end in _<n> (ST-030 G2)
+    d.mkdir(parents=True)
+    (d / "MEGAHIT-CONCOCT-S2_0.faa").write_text(">PROKKA_00001 x\nMCCC\n")
+    (d / "MEGAHIT-CONCOCT-S2_0.tmp.123.faa").write_text(">tmp\nMTMP\n")  # Prokka leftovers are skipped (G5)
     (tmp_path / "host.fasta").write_text(">sp|P1|HOST human protein\nMHOST\n>sp|P2|DUP\nMSHARED\n")
     (tmp_path / "crap.fasta").write_text(">sp|P00761|TRYP_PIG Trypsin\nMTRYP\n")
     out = tmp_path / "db"
@@ -1627,10 +1672,14 @@ def test_protein_databases_per_sample(tmp_path):
     pooled = list(read_fasta(str(out / "all_samples.fasta")))
     assert len(pooled) == len({q for _, q in pooled}) == 6               # MKLV MAAA MSHARED MPPP MHOST MTRYP
     m = pd.read_csv(out / "protein_map.tsv", sep="\t")
-    assert set(m["sample"]) == {"S1", "S2"} and set(m["source"]) == {"mag_assembly", "user", "contaminant"}
+    assert set(m["source"]) == {"mag_assembly", "user", "contaminant"}
+    assert set(m.loc[m["source"] == "mag_assembly", "sample"]) == {"S1", "S2"}
+    assert set(m.loc[m["source"] != "mag_assembly", "sample"]) == {"*"}           # shared rows listed once (G3)
+    assert m["accession"].is_unique
     b = build(str(tmp_path / "db_bins"), mag_results=str(res), mag_source="bins", contaminants=False)
     mb = pd.read_csv(tmp_path / "db_bins/protein_map.tsv", sep="\t")
-    assert set(mb["mag_or_bin"]) == {"MEGAHIT-MetaBAT2-S1.1", "MEGAHIT-MetaBAT2-S2.4"} and set(b["sample"]) >= {"S1", "S2"}
+    assert set(mb["mag_or_bin"]) == {"MEGAHIT-MetaBAT2-S1.1", "MEGAHIT-MetaBAT2-S2.4", "MEGAHIT-CONCOCT-S2_0"}
+    assert set(b["sample"]) - {"all_samples (pooled)"} == {"S1", "S2"} and "MTMP" not in dict(read_fasta(str(tmp_path / "db_bins/S2.fasta"))).values()
     with pytest.raises(ValueError, match="no proteins for these samples"):
         build(str(tmp_path / "x"), mag_results=str(res), samples=["S9"], contaminants=False)
     with pytest.raises(ValueError, match="no protein files"):

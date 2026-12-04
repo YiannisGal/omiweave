@@ -78,14 +78,16 @@ or a file named `READY` appears, it runs `auto` on everything in the inbox; Next
 Without a `reads.tsv` the reads table is built from the file names (`--data`, `--platform`). Reads of samples not yet
 in the sample table wait until they are added. `--once` checks one time, for cron, e.g.
 `*/15 * * * * omiweave watch /data/inbox -s /data/samples.tsv -o /data/auto --once >> /data/auto/watch.log 2>&1`.
-Note: mag bins per group across samples, so a new sample re-runs the binning of its group.
+Note: mag bins per group across samples, so a new sample re-runs the binning of its group. A sample whose reads arrive before it is in the sample table is left out and run as soon as the table lists it. A
+failed run is repeated when the inbox or the sample table changes, or when a file named `READY` is put in the inbox
+(`READY` also starts a run without waiting for the inbox to settle); `--once` exits 1 after a failed run.
 
 **Metaproteome search databases (D-047).** `omiweave protein-db -o db --mag <mag results> [--source assembly|bins]
 [--uniprot UP000005640] [--fasta own.faa] [--contaminants crap|<fasta>|none] [--samples S1,S2]` (or *Run the pipelines →
 Metaproteome: build the search database* in the app) writes one database per sample: the proteins predicted on that
-sample's own assembly (`Annotation/Prodigal/<assembler>-<sample>.faa.gz`, all contigs; recommended) or on its MAGs
+sample's own assembly (`Annotation/Prodigal/<assembler>/<sample>/<assembler>-<sample>_prodigal.faa.gz` in mag 5.5, all contigs; recommended) or on its MAGs
 (`Annotation/Prokka/<assembler>/<bin>/*.faa`), plus shared proteomes (UniProt, own FASTA) and the cRAP contaminants
-(`CONTAM_` prefix). Identical sequences are written once; `all_samples.fasta` pools all samples; `protein_map.tsv` says
+(`CONTAM_` prefix). `--uniprot` takes a proteome ID or any UniProtKB query; add `AND reviewed:true` for Swiss-Prot only (e.g. `organism_id:9606 AND reviewed:true`: about 20 000 instead of 83 000 human proteins). Identical sequences are written once; `all_samples.fasta` pools all samples; `protein_map.tsv` says
 which sample, source and MAG every protein comes from; `database_summary.tsv` counts them and warns above 2 million
 proteins. Decoys are left to the search engine (quantms `--add_decoys`). quantms searches one database per run: the
 pooled one for a single run, or one run per sample with its own database. `omiweave auto` builds these databases from

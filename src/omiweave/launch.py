@@ -287,8 +287,11 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
                 if "db_type" in db.columns:
                     dbk = db[db["db_type"].str.contains(kind) | (db["db_type"] == "")]
                 dbk.to_csv(os.path.join(d, "databases.csv"), index=False)
+                tools_k = set(dbk["tool"].str.lower())
+                if "bracken" in tools_k:          # Bracken works on Kraken2's output: taxprofiler needs both (ST-029 G3)
+                    tools_k.add("kraken2")
                 params = {"databases": os.path.abspath(os.path.join(d, "databases.csv")),
-                          **{f"run_{x}": True for x in sorted(set(dbk["tool"].str.lower()))},
+                          **{f"run_{x}": True for x in sorted(tools_k)},
                           "run_profile_standardisation": True,
                           "perform_runmerging": True}       # one profile per sample, not per run (ST-022)
                 if params.get("run_sylph"):
@@ -298,6 +301,10 @@ def prepare(reads: str, outdir: str, samples: str | None = None, databases: str 
                         params["run_sylph"] = False
                         notes.append(f"taxprofiler_{kind}: sylph left out: give its taxonomy metadata (--sylph-taxonomy)")
                 if taxonomy_dir:
+                    with open(os.path.join(d, "nextflow.config"), "w", encoding="utf-8") as fh:   # read by Nextflow
+                        fh.write("// written by omiweave prepare: taxpasta with the full NCBI taxonomy needs ~2 GB "
+                                 "(ST-029 G5)\nprocess { withName: 'TAXPASTA_MERGE|TAXPASTA_STANDARDISE' "
+                                 "{ memory = 4.GB } }\n")
                     params.update(taxpasta_taxonomy_dir=os.path.abspath(taxonomy_dir), taxpasta_add_name=True,
                                   taxpasta_add_rank=True, taxpasta_add_lineage=True, taxpasta_add_ranklineage=True)
                 if kind == "long":

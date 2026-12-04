@@ -123,7 +123,11 @@ def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, prof
     if "mag" in done:                 # metaproteome search databases from each sample's assembly (D-047)
         from .protdb import build, warnings_for
         try:
-            summ = build(os.path.join(outdir, "protein_db"), mag_results=done["mag"], mag_source="assembly")
+            known = list(pd.read_csv(samples, sep="," if samples.endswith(".csv") else "\t", dtype=str).iloc[:, 0])
+            from .protdb import mag_proteins
+            have = set(mag_proteins(done["mag"], "assembly"))
+            summ = build(os.path.join(outdir, "protein_db"), mag_results=done["mag"], mag_source="assembly",
+                         samples=sorted(have & set(known)) or None)
             status["protein_db"] = os.path.join(outdir, "protein_db")
             status["notes"].append(f"metaproteome search databases: {len(summ) - 1} samples in {status['protein_db']}")
             status["notes"] += warnings_for(summ)
@@ -146,6 +150,7 @@ def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, prof
             status["analysis_progress"] = [i, n, label]
             save()
         idx = run_project(path, os.path.join(proj, "results"), progress=analysis_progress, offline=offline)
+        status["layers"] = _layer_lines(path, os.path.join(proj, "results"))
         counts = pd.Series([e.get("status") for e in idx]).value_counts().to_dict()
         status["analyses"] = {k: int(counts.get(k, 0)) for k in ["ok", "skipped", "failed"]}
         status["results"] = os.path.join(proj, "results")
@@ -162,23 +167,28 @@ def _pipeline_tasks(run_dir: str) -> tuple[int, int, str]:
     """(tasks finished, tasks started, last process) of the latest Nextflow run in run_dir, from its plain log
     (`Submitted process >` lines) and trace file (COMPLETED / CACHED rows). Nextflow adds tasks as it goes, so the
     number started grows during a run."""
-    started, last = 0, ""
+    import re
+    hashes, last = set(), ""
     log = os.path.join(run_dir, "pipeline.log")
     if os.path.exists(log):
         with open(log, encoding="utf-8", errors="replace") as fh:
             for ln in fh:
-                if "Submitted process >" in ln or "Cached process >" in ln:
-                    started += 1
-                    last = ln.split("process >", 1)[1].strip()
+                # Nextflow ≥ 26 with -ansi-log false: "[PROCESS 5e/c6c2ad] NFCORE_…:STEP (sample)" (ST-028 A2, ST-029 G2);
+                # older releases: "[5e/c6c2ad] Submitted process > NFCORE_…" / "Cached process >"
+                m = re.match(r"^\[(?:PROCESS )?([0-9a-f]{2}/[0-9a-f]{6})\] (?:(?:Submitted|Cached) process > )?(\S.*)$",
+                             ln.rstrip())
+                if m:
+                    hashes.add(m.group(1))
+                    last = m.group(2)
     done = 0
     traces = sorted(glob.glob(os.path.join(run_dir, "trace_*.txt")))
     if traces:
         try:
             t = pd.read_csv(traces[-1], sep="\t", usecols=["status"])
-            done = int(t["status"].isin(["COMPLETED", "CACHED"]).sum())
+            done = int(t["status"].notna().sum())     # finished tasks: completed, cached, or failed (retried/ignored)
         except (ValueError, OSError, pd.errors.EmptyDataError):
             pass
-    return done, max(started, done), last
+    return done, max(len(hashes), done), last
 
 
 def progress(outdir: str) -> dict | None:
@@ -222,6 +232,24 @@ def start_background(args: list[str], outdir: str) -> int:
     return p.pid
 
 
+def _layer_lines(config_path: str, results: str) -> dict[str, str]:
+    """{layer: 'samples × features' or why it is not in the project} (ST-028 A4)."""
+    from .config import load_config
+    out = {}
+    try:
+        import mudata
+        h5 = glob.glob(os.path.join(results, "*.h5mu"))
+        m = mudata.read_h5mu(h5[0]) if h5 else None
+        for lay in load_config(config_path).layers:
+            if m is not None and lay.name in m.mod:
+                out[lay.name] = f"{m.mod[lay.name].n_obs} samples × {m.mod[lay.name].n_vars} features"
+            else:
+                out[lay.name] = "not in the project (empty: no classified reads or no data; see the build log)"
+    except Exception as exc:  # noqa: BLE001 - the summary must not fail the run
+        out["(layers)"] = f"could not be listed: {exc}"
+    return out
+
+
 def _summary(outdir: str, s: dict) -> None:
     lines = [f"# OmiWeave unattended run — {'finished' if s.get('finished') else 'in progress'}", "",
              f"Started {s['started']}" + (f", finished {s['finished']}" if s.get("finished") else "") + ".", "",
@@ -234,6 +262,8 @@ def _summary(outdir: str, s: dict) -> None:
         lines += ["", f"Analyses: {a['ok']} done, {a['skipped']} not applicable, {a['failed']} failed.",
                   f"Report: {os.path.join(s['results'], 'omiweave_report.html')}",
                   f"Open in the app: omiweave app {s['results']}"]
+    if s.get("layers"):
+        lines += ["", "## Layers", ""] + [f"- {k}: {v}" for k, v in s["layers"].items()]
     if s.get("notes"):
         lines += ["", "## Notes", ""] + [f"- {n}" for n in s["notes"]]
     with open(os.path.join(outdir, "SUMMARY.md"), "w", encoding="utf-8") as fh:
@@ -270,37 +300,59 @@ def inbox_reads(inbox: str, data: str, platform: str, outdir: str) -> str:
 def watch(inbox: str, samples: str, outdir: str, *, data: str = "metagenome", platform: str = "illumina",
           settle_minutes: float = 10, interval_minutes: float = 5, once: bool = False,
           log: Callable[[str], None] = print, **auto_options) -> dict | None:
-    """Run `auto` on everything in `inbox` whenever it changed and then stayed unchanged for `settle_minutes`
-    (or contains READY). Samples missing from the sample table are left out with a note until they are added.
-    Returns the last status (once=True: None if nothing to do)."""
+    """Run `auto` on everything in `inbox` whenever it changed and then stayed unchanged for `settle_minutes`, or a
+    file named READY appears (READY always starts a run). Files count as processed only after a run in which every
+    pipeline finished, and only for samples that were in the sample table; editing the sample table counts as a change,
+    so a sample added later is run then (ST-028 W2, W4). A failed run is retried when files or the sample table change,
+    or with READY. Returns the last status (once=True: None if nothing ran)."""
+    inbox, samples, outdir = (os.path.abspath(os.path.expanduser(x)) for x in (inbox, samples, outdir))  # ST-028 W1
     state_path = os.path.join(outdir, "watch_state.json")
     os.makedirs(outdir, exist_ok=True)
     state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {"processed": {}, "seen": {}}
     last = None
     while True:
         snap = _snapshot(inbox)
-        if snap != state.get("seen"):
-            state["seen"], state["changed_at"] = snap, time.time()
+        st_mtime = int(os.path.getmtime(samples)) if os.path.exists(samples) else 0
+        seen = {"files": snap, "samples_mtime": st_mtime}
+        if seen != state.get("seen"):
+            state["seen"], state["changed_at"] = seen, time.time()
         quiet = time.time() - state.get("changed_at", 0) >= settle_minutes * 60
-        new = {k: v for k, v in snap.items() if state["processed"].get(k) != v and k != "READY"}
-        ready = "READY" in snap or quiet
-        if new and ready:
-            log(f"{_now()} {len(new)} new or changed file(s) in {inbox}: running")
+        waiting = set(state.get("left_out") or [])          # files of samples not in the table yet are not "new"
+        new = {k: v for k, v in snap.items()
+               if state["processed"].get(k) != v and k != "READY" and not _sample_of(k, waiting)}
+        table_changed = st_mtime != state.get("samples_mtime_run")
+        after_failure = state.get("failed_seen") == seen       # unchanged since a failed run: wait for a change/READY
+        ready = "READY" in snap
+        if ready or (quiet and not after_failure and (new or (table_changed and state.get("left_out")))):
+            log(f"{_now()} {len(new)} new or changed file(s) in {inbox}" + (" (READY)" if ready else "") + ": running")
             reads = inbox_reads(inbox, data, platform, outdir)
-            reads = _known_samples(reads, samples, outdir, log)
+            reads, used, left_out = _known_samples(reads, samples, outdir, log)
+            state["samples_mtime_run"] = st_mtime
+            state["left_out"] = left_out
             if reads:
                 last = auto(reads, samples, outdir, **auto_options)
+                ok = all(r["state"] == "done" for r in last["runs"].values())
                 log(f"{_now()} run {'finished' if last['ok'] else 'finished with problems'}: "
                     f"{os.path.join(outdir, 'SUMMARY.md')}")
-            state["processed"] = {k: v for k, v in snap.items() if k != "READY"}
-            if "READY" in snap:
+                if ok:                                  # only now are these files done (W2)
+                    state["processed"] = {k: v for k, v in snap.items() if k != "READY" and _sample_of(k, used)}
+                    state["failed_seen"] = None
+                else:
+                    state["failed_seen"] = seen
+                    log(f"{_now()} not every pipeline finished: the run is repeated when files or the sample table "
+                        "change, or when a file named READY is put in the inbox")
+            if ready:
                 try:
                     os.remove(os.path.join(inbox, "READY"))
                 except OSError:
                     pass
-        elif new:
+        elif new and not after_failure:
             log(f"{_now()} {len(new)} new file(s); waiting until nothing changes for {settle_minutes:g} min "
                 "(or a READY file appears)")
+        else:
+            log(f"{_now()} nothing new" + (" since the failed run (put a file named READY in the inbox to repeat it)"
+                                           if after_failure else "") + (f"; waiting for {', '.join(state['left_out'])} in the sample table"
+                                           if state.get("left_out") else ""))   # W5
         with open(state_path, "w", encoding="utf-8") as fh:
             json.dump(state, fh, indent=1)
         if once:
@@ -308,8 +360,15 @@ def watch(inbox: str, samples: str, outdir: str, *, data: str = "metagenome", pl
         time.sleep(interval_minutes * 60)
 
 
-def _known_samples(reads: str, samples: str, outdir: str, log) -> str | None:
-    """Drop reads of samples that are not in the sample table yet (they are run once the table has them)."""
+def _sample_of(relpath: str, used: set[str]) -> bool:
+    """True if this inbox file belongs to a sample that was run (file names start with the sample ID)."""
+    base = os.path.basename(relpath)
+    return any(base == s or base.startswith(s + "_") or base.startswith(s + ".") for s in used)
+
+
+def _known_samples(reads: str, samples: str, outdir: str, log) -> tuple[str | None, set[str], list[str]]:
+    """Drop reads of samples that are not in the sample table yet (they are run once the table has them).
+    Returns (reads table to use or None, samples used, samples left out)."""
     t = pd.read_csv(reads, sep="," if reads.endswith(".csv") else "\t", dtype=str, keep_default_na=False)
     st = pd.read_csv(samples, sep="," if samples.endswith(".csv") else "\t", dtype=str, keep_default_na=False)
     known = set(st.iloc[:, 0])
@@ -319,7 +378,7 @@ def _known_samples(reads: str, samples: str, outdir: str, log) -> str | None:
         t = t[t["sample"].isin(known)]
     if t.empty:
         log(f"{_now()} no reads of samples in the sample table")
-        return None
+        return None, set(), missing
     path = os.path.join(outdir, "reads_used.tsv")
     t.to_csv(path, sep="\t", index=False)
-    return path
+    return path, set(t["sample"]), missing

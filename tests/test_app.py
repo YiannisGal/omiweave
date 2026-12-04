@@ -277,20 +277,23 @@ def test_progress_panel_reads_status_log_and_trace(tmp_path):
                "analysis_progress": None, "analyses": None, "finished": None, "notes": []},
               open(out / "status.json", "w"))
     (out / "runs/mag/pipeline.log").write_text(
-        "".join(f"[ab/{i:06d}] Submitted process > NFCORE_MAG:MAG:STEP_{i} (S1)\n" for i in range(8)))
+        "".join(f"[ab/{i:06d}] Submitted process > NFCORE_MAG:MAG:STEP_{i} (S1)\n" for i in range(6))
+        + "".join(f"[PROCESS ab/{i:06d}] NFCORE_MAG:MAG:STEP_{i} (S1)\n" for i in range(6, 8))   # newer log format
+        + "[PROCESS ab/000007] NFCORE_MAG:MAG:STEP_7 (S1)\n")                                   # same task twice
     (out / "runs/mag/trace_20261204_120000.txt").write_text(
         "task_id\thash\tstatus\n" + "".join(f"{i}\tab/{i}\t{'COMPLETED' if i < 5 else 'FAILED'}\n" for i in range(6)))
     p = progress(str(out))
     mag = [r for r in p["runs"] if r["name"] == "mag"][0]
-    assert (mag["done"], mag["started"]) == (5, 8) and mag["current"].startswith("NFCORE_MAG:MAG:STEP_7")
-    assert abs(p["overall"] - (1 + 5 / 8 + 0) / 3) < 1e-9
+    # done = every finished trace row (completed, cached or failed), started = unique task hashes (ST-029 G2)
+    assert (mag["done"], mag["started"]) == (6, 8) and mag["current"].startswith("NFCORE_MAG:MAG:STEP_7")
+    assert abs(p["overall"] - (1 + 6 / 8 + 0) / 3) < 1e-9
 
     at = st_testing.AppTest.from_function(_prepare_page, default_timeout=60)
     at.session_state["pp_auto_dir"] = str(out)
     at.run()
     assert not at.exception, [e.value for e in at.exception]
     texts = [x.proto.text for x in at.get("progress")]
-    assert any("mag: 5 of 8 tasks" in t for t in texts) and any("ampliseq: done" in t for t in texts), texts
+    assert any("mag: 6 of 8 tasks" in t for t in texts) and any("ampliseq: done" in t for t in texts), texts
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the pipelines and their installers need Linux or macOS (WSL)")
@@ -323,6 +326,10 @@ def test_setup_checklist_and_installs(tmp_path, monkeypatch):
     assert tools.databases_sheet() is None
     open(os.path.join(tools.db_dir(), "taxprofiler_databases.csv"), "w").write("tool,db_name,db_params,db_path\n")
     assert tools.databases_sheet().endswith("taxprofiler_databases.csv")
+    by_key = {i.key: i for i in tools.items()}
+    k2 = [i for k, i in by_key.items() if "kraken" in k][0].script
+    assert "bracken,k2std8" in k2 and "\\nkraken2," not in k2        # one Bracken row: no duplicate layer (ST-029 G3)
+    assert f"NXF_VER={tools.NXF_VER}" in by_key["nextflow"].script     # the tested Nextflow (G6)
     # a dry-run install writes its script to the log and finishes
     tools.install("taxdump")
     for _ in range(50):

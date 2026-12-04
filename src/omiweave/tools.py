@@ -24,6 +24,7 @@ from typing import Callable
 
 from .launch import VERSIONS
 
+NXF_VER = "26.10.7"        # tested end to end in ST-029; a newer Nextflow may change the log format (progress)
 K2_URL = "https://genome-idx.s3.amazonaws.com/kraken/k2_standard_08_GB_20261022.tar.gz"
 K2_NAME = "k2_standard_08_GB_20261022"
 TAXDUMP_URL = "https://ftp.ncbi.nlm.nih.gov/pub/taxonomy/taxdump.tar.gz"
@@ -49,7 +50,10 @@ def db_dir() -> str:
 def env() -> dict:
     """The environment for running pipelines: OmiWeave's own tool folders first on PATH."""
     e = dict(os.environ)
-    e["PATH"] = os.pathsep.join([bin_dir(), os.path.join(conda_dir(), "bin"), e.get("PATH", "")])
+    import sys
+    # OmiWeave's own folders first; the Python running OmiWeave too, so run.sh finds `omiweave` (ST-029 G7)
+    e["PATH"] = os.pathsep.join([bin_dir(), os.path.join(conda_dir(), "bin"), os.path.dirname(sys.executable),
+                                 e.get("PATH", "")])
     return e
 
 
@@ -107,7 +111,9 @@ def _conda() -> tuple[bool, str]:
 
 
 def _pipelines() -> tuple[bool, str]:
-    have = [p for p in VERSIONS if os.path.isdir(os.path.expanduser(f"~/.nextflow/assets/nf-core/{p}"))]
+    nxf = os.path.expanduser(os.environ.get("NXF_HOME", "~/.nextflow"))
+    # Nextflow < 25 keeps pulls in assets/<org>/<name>, newer ones in assets/.repos/<org>/<name> (ST-029 G1)
+    have = [p for p in VERSIONS if any(os.path.isdir(os.path.join(nxf, "assets", sub, "nf-core", p)) for sub in ("", ".repos"))]
     missing = [p for p in VERSIONS if p not in have]
     return (not missing), ("downloaded: " + ", ".join(have) if have else "none downloaded") + \
         (f"; missing: {', '.join(missing)}" if missing else "")
@@ -144,8 +150,8 @@ def items() -> list[Item]:
              manual="Install curl with your system's package manager."),
         Item("nextflow", "Nextflow (with its own Java)", "Runs the nf-core pipelines.", _nextflow,
              script=f'mkdir -p "{bin_dir()}" && cd "{bin_dir()}" && curl -fsSL https://get.nextflow.io '
-                    f'| NXF_JAVA_BUNDLE=true bash && chmod +x nextflow && ./nextflow -version',
-             size="about 200 MB"),
+                    f'| NXF_VER={NXF_VER} NXF_JAVA_BUNDLE=true bash && chmod +x nextflow && ./nextflow -version',
+             size=f"version {NXF_VER} (the one OmiWeave was tested with); about 50 MB, in ~/.nextflow"),
         Item("docker", "Docker", "Gives every pipeline step its exact software (recommended).", _docker,
              manual="Docker needs administrator rights: install Docker Desktop (https://docs.docker.com/get-docker/), "
                     "start it, then check again. Or use Conda below.", group="engine"),
@@ -155,17 +161,18 @@ def items() -> list[Item]:
              "start than containers, and a few pipeline steps have no Conda package.", _conda,
              script=f'curl -fsSL -o "{home()}/miniforge.sh" "{MINIFORGE_URL}" && '
                     f'bash "{home()}/miniforge.sh" -b -p "{conda_dir()}" && rm -f "{home()}/miniforge.sh"',
-             size="about 300 MB", group="engine"),
+             size="about 0.7 GB; grows by several GB as the pipelines' environments are installed", group="engine"),
         Item("pipelines", "nf-core pipelines", "ampliseq, taxprofiler and mag at the versions OmiWeave reads.",
              _pipelines, script=pulls, size="a few MB (their software is downloaded on first run)",
              after=["nextflow"]),
         Item("kraken2", "Kraken2/Bracken database (Standard-8)", "Read profiles for taxprofiler: bacteria, archaea, "
-             "viruses, human and plasmids, capped at 8 GB.",
+             "viruses, human and plasmids, capped at 8 GB. Kraken2 classifies, Bracken re-estimates species abundances.",
              lambda: (bool(databases_sheet()), databases_sheet() or "not downloaded"),
-             script=f'mkdir -p "{db_dir()}" && cd "{db_dir()}" && curl -fL -C - -o "{K2_NAME}.tar.gz.part" '
-                    f'"{K2_URL}" && mv "{K2_NAME}.tar.gz.part" "{K2_NAME}.tar.gz" && printf '
-                    f'"tool,db_name,db_params,db_path\\nkraken2,k2std8,,{db_dir()}/{K2_NAME}.tar.gz\\n'
-                    f'bracken,k2std8,;-r 150,{db_dir()}/{K2_NAME}.tar.gz\\n" > "{sheet}"',
+             script=f'mkdir -p "{db_dir()}" && cd "{db_dir()}" && {{ [ -s "{K2_NAME}.tar.gz" ] || '
+                    f'{{ curl -fL -C - -o "{K2_NAME}.tar.gz.part" "{K2_URL}" && '
+                    f'mv "{K2_NAME}.tar.gz.part" "{K2_NAME}.tar.gz"; }}; }} && printf '
+                    f'"tool,db_name,db_params,db_path\\nbracken,k2std8,;-r 150,{db_dir()}/{K2_NAME}.tar.gz\\n" '
+                    f'> "{sheet}"',
              size="5.5 GB download (7.5 GB unpacked by the pipeline)", required=False),
         Item("taxdump", "NCBI taxonomy (taxon names)", "Names and ranks in taxprofiler's standardised tables.",
              lambda: (bool(taxdump_dir()), taxdump_dir() or "not downloaded"),
