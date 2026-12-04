@@ -120,6 +120,7 @@ def page_prepare() -> None:
         if "->" not in n:
             st.info(n)
     if runs:
+        o_shown = os.path.expanduser(out.strip())
         st.success(f"{len(runs)} run folder(s) written.")
         st.markdown("Run them on the computer with the reads, one after the other or in parallel:")
         st.code("\n".join(n.split("-> ")[1] for n in runs), language="bash")
@@ -128,3 +129,10 @@ def page_prepare() -> None:
                    "project is in <run folder>/project/omiweave.yaml: run it with 'omiweave run' or open its "
                    "results here.")
         ui.link("open", "Open a project")
+        st.markdown("**Or let it run on its own.** One command runs every pipeline one after the other, merges the "
+                    "results into one project, runs every analysis and writes the report; `status.json` and "
+                    "`SUMMARY.md` say how far it got. `omiweave watch` does the same whenever new reads arrive in a "
+                    "folder.")
+        st.code(f"omiweave auto {os.path.join(o_shown, 'reads.tsv')} -s <sample table> -o <output folder> "
+                "[same options as here]\nomiweave watch <inbox folder> -s <sample table> -o <output folder>",
+                language="bash")

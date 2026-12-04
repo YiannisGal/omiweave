@@ -240,6 +240,10 @@ and Docker, Singularity or Conda; `PROFILE=singularity bash run.sh`) and then wr
 results. taxprofiler needs your databases sheet (`--databases`); ampliseq needs the primers (`--primer-fwd`,
 `--primer-rev`). Details: [docs/upstream.md](docs/upstream.md). These pipelines need a server or a large workstation.
 
+**Unattended:** `omiweave auto reads.tsv -s samples.tsv -o out …` runs every pipeline, merges the results into one
+project, runs every analysis and writes the report, with `out/SUMMARY.md` saying how it went. `omiweave watch inbox/
+-s samples.tsv -o out …` does the same whenever new reads arrive in a folder (or from cron with `--once`).
+
 **Running on a server or a big workstation:** install OmiWeave there in the same way, run
 `omiweave run ... -o results`, copy the `results` folder to your laptop and open it with
 `omiweave app results`; nothing is recomputed. To use the app running on a server from your laptop, open

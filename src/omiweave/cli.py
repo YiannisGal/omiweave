@@ -126,6 +126,65 @@ def prepare(reads: str = typer.Argument(..., help="reads table: sample, data (am
         typer.echo(n)
 
 
+def _prepare_opts(databases, taxonomy_dir, primer_fwd, primer_rev, skip_cutadapt, amplicon_db, pipelines,
+                  sylph_taxonomy) -> dict:
+    return dict(databases=databases, taxonomy_dir=taxonomy_dir, primer_fwd=primer_fwd, primer_rev=primer_rev,
+                skip_cutadapt=skip_cutadapt, amplicon_db=amplicon_db, sylph_taxonomy=sylph_taxonomy,
+                pipelines=[x.strip() for x in pipelines.split(",") if x.strip()])
+
+
+@app.command()
+def auto(reads: str = typer.Argument(..., help="reads table (as for omiweave prepare)"),
+         samples: str = typer.Option(..., "--samples", "-s", help="sample table (first column = sample ID)"),
+         outdir: str = typer.Option("omiweave_auto", "-o", "--outdir"),
+         name: str = typer.Option(None, "--name", help="project name (default: the output folder name)"),
+         profile: str = typer.Option(None, "--profile", help="Nextflow profile: docker (default), singularity, conda"),
+         nf_config: str = typer.Option(None, "--nf-config", help="extra Nextflow config, e.g. CPU and memory limits"),
+         parallel: bool = typer.Option(False, "--parallel", help="run the pipelines at the same time"),
+         databases: str = typer.Option(None, "--databases"), taxonomy_dir: str = typer.Option(None, "--taxonomy-dir"),
+         primer_fwd: str = typer.Option(None, "--primer-fwd"), primer_rev: str = typer.Option(None, "--primer-rev"),
+         skip_cutadapt: bool = typer.Option(False, "--skip-cutadapt"), amplicon_db: str = typer.Option(None, "--amplicon-db"),
+         pipelines: str = typer.Option("ampliseq,taxprofiler,mag", "--pipelines"),
+         sylph_taxonomy: str = typer.Option(None, "--sylph-taxonomy")):
+    """Unattended: reads → nf-core pipelines → one project → every analysis → HTML report. Progress and the
+    outcome are in <outdir>/status.json and SUMMARY.md. Start it in tmux or with nohup on a server."""
+    from .auto import auto as do_auto
+    from .launch import ReadsError
+    try:
+        s = do_auto(reads, samples, outdir, name=name, profile=profile,
+                    nextflow_args=["-c", os.path.abspath(nf_config)] if nf_config else [], parallel=parallel,
+                    **_prepare_opts(databases, taxonomy_dir, primer_fwd, primer_rev, skip_cutadapt, amplicon_db,
+                                    pipelines, sylph_taxonomy))
+    except ReadsError as e:
+        raise typer.BadParameter(str(e))
+    typer.echo(open(os.path.join(outdir, "SUMMARY.md"), encoding="utf-8").read())
+    raise typer.Exit(0 if s["ok"] else 1)
+
+
+@app.command()
+def watch(inbox: str = typer.Argument(..., help="folder where new FASTQ files (or a reads.tsv) arrive"),
+          samples: str = typer.Option(..., "--samples", "-s", help="sample table; samples not in it yet wait"),
+          outdir: str = typer.Option("omiweave_auto", "-o", "--outdir"),
+          data: str = typer.Option("metagenome", "--data", help="amplicon or metagenome (without a reads.tsv)"),
+          platform: str = typer.Option("illumina", "--platform", help="platform of the reads (without a reads.tsv)"),
+          settle: float = typer.Option(10, "--settle", help="minutes without changes before a run starts"),
+          interval: float = typer.Option(5, "--interval", help="minutes between checks"),
+          once: bool = typer.Option(False, "--once", help="check once and exit (for cron or a systemd timer)"),
+          profile: str = typer.Option(None, "--profile"), nf_config: str = typer.Option(None, "--nf-config"),
+          databases: str = typer.Option(None, "--databases"), taxonomy_dir: str = typer.Option(None, "--taxonomy-dir"),
+          primer_fwd: str = typer.Option(None, "--primer-fwd"), primer_rev: str = typer.Option(None, "--primer-rev"),
+          skip_cutadapt: bool = typer.Option(False, "--skip-cutadapt"), amplicon_db: str = typer.Option(None, "--amplicon-db"),
+          pipelines: str = typer.Option("ampliseq,taxprofiler,mag", "--pipelines"),
+          sylph_taxonomy: str = typer.Option(None, "--sylph-taxonomy")):
+    """Watch a folder: when new reads have arrived and nothing changed for --settle minutes (or a file named READY
+    appears), run `omiweave auto` on all reads there. Work already done is reused (Nextflow -resume)."""
+    from .auto import watch as do_watch
+    do_watch(inbox, samples, outdir, data=data, platform=platform, settle_minutes=settle, interval_minutes=interval,
+             once=once, profile=profile, nextflow_args=["-c", os.path.abspath(nf_config)] if nf_config else [],
+             log=typer.echo, **_prepare_opts(databases, taxonomy_dir, primer_fwd, primer_rev, skip_cutadapt,
+                                             amplicon_db, pipelines, sylph_taxonomy))
+
+
 @app.command()
 def validate(config: str):
     """Check a configuration; exit code 1 on errors."""

@@ -65,6 +65,21 @@ how they differ at a shared rank.
 **Making function layers comparable across DNA, RNA and protein:** annotate all three to the same
 identifiers (KEGG KO recommended) so `activity` can compute RNA/DNA and protein/RNA ratios.
 
+**Unattended runs (D-044).** `omiweave auto reads.tsv -s samples.tsv -o out [prepare options] [--nf-config limits.config]
+[--profile singularity] [--parallel]` does everything in one go: `prepare` → each `run.sh` (Nextflow `-resume`; log in
+`out/runs/<pipeline>/pipeline.log`) → the layers of all finished runs merged into one project (`out/project/omiweave.yaml`)
+→ every analysis and the HTML report (`out/project/results/`). A failed pipeline does not stop the others.
+`out/status.json` (machine-readable) and `out/SUMMARY.md` say what ran, what failed and where the report is; the exit
+code is 0 only when every pipeline finished and no analysis failed. Start it in `tmux` or with `nohup` on the server.
+
+`omiweave watch inbox/ -s samples.tsv -o out [same options]` checks the inbox every `--interval` minutes (default 5).
+When FASTQ files (or a `reads.tsv`) were added or changed and nothing has changed for `--settle` minutes (default 10),
+or a file named `READY` appears, it runs `auto` on everything in the inbox; Nextflow reuses the work already done.
+Without a `reads.tsv` the reads table is built from the file names (`--data`, `--platform`). Reads of samples not yet
+in the sample table wait until they are added. `--once` checks one time, for cron, e.g.
+`*/15 * * * * omiweave watch /data/inbox -s /data/samples.tsv -o /data/auto --once >> /data/auto/watch.log 2>&1`.
+Note: mag bins per group across samples, so a new sample re-runs the binning of its group.
+
 **Practical notes from the test runs (ST-022, ST-024):**
 - ampliseq: DADA2 taxonomy assignment needs about 20 GB RAM with the default reference; with less it runs for hours.
 - mag: give decimal parameters (e.g. `gtdbtk_min_completeness`) in `params.yaml` or a `-c` config, not on the command

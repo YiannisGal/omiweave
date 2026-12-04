@@ -1520,3 +1520,79 @@ def test_st025_fixes(tmp_path):
     m.update()
     r = concordance(m, permutations=9)
     assert any("tiny" in c for c in r.caveats)
+
+
+def _fake_nextflow(run_dir, args, profile, log):
+    """Stand-in for run.sh in tests: writes the files the real pipeline writes (D-044); mag 'fails'."""
+    rng = np.random.default_rng(1)
+    samples = list(pd.read_csv(os.path.join(run_dir, "samples.tsv"), sep="\t").iloc[:, 0])
+    res = os.path.join(run_dir, "results")
+    kind = os.path.basename(run_dir)
+    open(log, "w").write(f"fake {kind} {args} {profile}\n")
+    if kind == "mag":
+        return 1
+    if kind == "ampliseq":
+        os.makedirs(os.path.join(res, "dada2"))
+        asv = [f"h{i}" for i in range(12)]
+        t = pd.DataFrame(rng.poisson(30, (12, len(samples))), index=asv, columns=samples)
+        t.index.name = "ASV_ID"
+        t.to_csv(os.path.join(res, "dada2/ASV_table.tsv"), sep="\t")
+        pd.DataFrame({"ASV_ID": asv, "Domain": "Bacteria", "Phylum": ["Bacillota", "Pseudomonadota"] * 6,
+                      "Genus": [f"G{i % 6}" for i in range(12)]}).to_csv(
+            os.path.join(res, "dada2/ASV_tax_species.silva.tsv"), sep="\t", index=False)
+    else:
+        os.makedirs(os.path.join(res, "bracken"))
+        b = pd.DataFrame({"name": [f"Species {i}" for i in range(8)], "taxonomy_id": range(100, 108),
+                          "taxonomy_lvl": "S"})
+        for s in samples:
+            b[f"{s}_db1.bracken.tsv_num"] = rng.poisson(50, 8)
+            b[f"{s}_db1.bracken.tsv_frac"] = 0.1
+        b.to_csv(os.path.join(res, "bracken/bracken_db1_combined_reports.txt"), sep="\t", index=False)
+    return 0
+
+
+def test_auto_reads_to_report_and_watch(tmp_path):
+    """D-044: `auto` prepares, runs every pipeline (a failed one does not stop the others), merges the finished runs
+    into one project, runs every analysis and writes the report, status.json and SUMMARY.md; `watch` runs it once
+    the inbox settles, leaves out samples missing from the sample table and does nothing when nothing changed."""
+    import json
+    from omiweave.auto import auto, watch
+    S = [f"S{i}" for i in range(1, 7)]
+    reads = pd.DataFrame([[s, d, "illumina", f"r/{s}_{d}_R1.fastq.gz", f"r/{s}_{d}_R2.fastq.gz"]
+                          for s in S for d in ("amplicon", "metagenome")],
+                         columns=["sample", "data", "platform", "fastq_1", "fastq_2"])
+    reads.to_csv(tmp_path / "reads.tsv", sep="\t", index=False)
+    pd.DataFrame({"sample_id": S, "site": ["A", "A", "A", "B", "B", "B"], "depth": range(6)}).to_csv(
+        tmp_path / "samples.tsv", sep="\t", index=False)
+    pd.DataFrame({"tool": ["bracken"], "db_name": ["db1"], "db_params": [""], "db_path": ["/db"]}).to_csv(
+        tmp_path / "db.csv", index=False)
+    out = tmp_path / "auto"
+    s = auto(str(tmp_path / "reads.tsv"), str(tmp_path / "samples.tsv"), str(out), execute=_fake_nextflow,
+             databases=str(tmp_path / "db.csv"), skip_cutadapt=True, nextflow_args=["-c", "x.config"])
+    assert {k: v["state"] for k, v in s["runs"].items()} == {"ampliseq": "done", "mag": "failed", "taxprofiler_short": "done"}
+    assert s["ok"] is False and s["analyses"]["failed"] == 0 and s["analyses"]["ok"] > 5
+    assert os.path.exists(out / "project/results/omiweave_report.html")
+    cfg = load_config(str(out / "project/omiweave.yaml"))
+    assert sorted(l.name for l in cfg.layers) == ["amplicon", "bracken_db1"] and cfg.groups == ["site"]
+    assert json.load(open(out / "status.json"))["runs"]["mag"]["exit_code"] == 1
+    assert "| mag | failed (exit 1)" in (out / "SUMMARY.md").read_text()
+    # watch: an inbox of paired reads; S7 is not in the sample table yet
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for smp in S[:3] + ["S7"]:
+        for r in ("R1", "R2"):
+            (inbox / f"{smp}_{r}_001.fastq.gz").write_bytes(b"")
+    logs = []
+    w = watch(str(inbox), str(tmp_path / "samples.tsv"), str(tmp_path / "w"), settle_minutes=0, once=True,
+              log=logs.append, execute=_fake_nextflow, databases=str(tmp_path / "db.csv"), pipelines=["taxprofiler"])
+    assert w is not None and w["runs"]["taxprofiler_short"]["state"] == "done"
+    assert any("S7" in m for m in logs)
+    assert set(pd.read_csv(tmp_path / "w/reads_used.tsv", sep="\t")["sample"]) == {"S1", "S2", "S3"}
+    assert watch(str(inbox), str(tmp_path / "samples.tsv"), str(tmp_path / "w"), settle_minutes=0, once=True,
+                 log=logs.append, execute=_fake_nextflow, databases=str(tmp_path / "db.csv"),
+                 pipelines=["taxprofiler"]) is None                       # nothing new
+    (inbox / "S4_R1_001.fastq.gz").write_bytes(b"")
+    (inbox / "S4_R2_001.fastq.gz").write_bytes(b"")
+    assert watch(str(inbox), str(tmp_path / "samples.tsv"), str(tmp_path / "w"), settle_minutes=60, once=True,
+                 log=logs.append, execute=_fake_nextflow) is None          # still arriving: waits
+    assert "waiting until nothing changes" in logs[-1]

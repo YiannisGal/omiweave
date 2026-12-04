@@ -1,0 +1,244 @@
+"""Unattended runs (D-044): reads → nf-core pipelines → one project → every analysis → report, and a watched folder
+that repeats this when new reads arrive.
+
+`auto(reads, samples, outdir, ...)`
+    1. `launch.prepare` writes the run folders (D-038) into <outdir>/runs/.
+    2. each run.sh is executed (Nextflow `-resume`, so finished work is reused); its log goes to the run folder.
+    3. every run that finished is scanned (D-033–D-043); the layers of all runs go into ONE project file
+       (<outdir>/project/omiweave.yaml) with the user's sample table.
+    4. the project is built, every analysis is run and the HTML report is written (<outdir>/project/results/).
+    5. <outdir>/status.json and <outdir>/SUMMARY.md say what ran, what failed and where everything is.
+    A failed pipeline does not stop the others; the project is built from the runs that finished.
+
+`watch(inbox, samples, outdir, ...)`
+    Polls <inbox> for FASTQ files (or a reads table). When files were added or changed and nothing has changed for
+    `settle` minutes (or a file named READY exists), it runs `auto` on all reads in the inbox. Nextflow's resume
+    re-uses the work for reads already processed. State: <outdir>/watch_state.json. `once=True` checks one time
+    (for cron or a systemd timer).
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import glob
+import json
+import os
+import subprocess
+import time
+from typing import Callable
+
+import pandas as pd
+
+from . import launch
+
+READS_EXT = (".fastq.gz", ".fq.gz")
+
+
+def _now() -> str:
+    return _dt.datetime.now().isoformat(timespec="seconds")
+
+
+def run_script(run_dir: str, extra_args: list[str], profile: str | None, log: str) -> int:
+    """Run <run_dir>/run.sh with bash; stdout and stderr go to `log`. Returns the exit code."""
+    env = dict(os.environ)
+    if profile:
+        env["PROFILE"] = profile
+    with open(log, "w", encoding="utf-8") as fh:
+        return subprocess.call(["bash", os.path.join(run_dir, "run.sh"), *extra_args], cwd=run_dir, env=env,
+                               stdout=fh, stderr=subprocess.STDOUT)
+
+
+def project_from_results(results: dict[str, str], samples: str, outdir: str, name: str) -> tuple[str, list[str]]:
+    """One project file from several results folders ({run name: results folder}). Layer names that repeat across
+    runs get the run name in front. Returns (path of omiweave.yaml, notes)."""
+    from .upstream import platform_hints, scan
+    from .wizard import column_roles, guess_id_column, layer_entry, make_config, read_table_preview, save_config
+    layers, notes = {}, []
+    for run, folder in results.items():
+        found, n = scan(folder)
+        notes += [f"{run}: {x}" for x in n + platform_hints(folder, found)]
+        if not found:
+            notes.append(f"{run}: no layers found in {folder}")
+        for f in found:
+            key = f.name if f.name not in layers else f"{run}_{f.name}"
+            layers[key] = layer_entry(f.dtype, f.files, options=f.options)
+    if not layers:
+        raise RuntimeError("no layers found in any finished run")
+    st = read_table_preview(samples)
+    idc = guess_id_column(st)
+    roles = column_roles(st, idc)
+    if not roles["groups"]:
+        notes.append("no groups set: no column of the sample table has two or more categories with at least two "
+                     "samples each; group comparisons are skipped")
+    os.makedirs(outdir, exist_ok=True)
+    cfg = make_config(name, samples, idc, roles["groups"], roles["numeric"], layers, {"permutations": 199},
+                      base=outdir)
+    return save_config(cfg, outdir), notes
+
+
+def auto(reads: str, samples: str, outdir: str, *, name: str | None = None, profile: str | None = None,
+         nextflow_args: list[str] | None = None, parallel: bool = False, offline: bool = True,
+         execute: Callable[[str, list[str], str | None, str], int] | None = None,
+         **prepare_options) -> dict:
+    """Reads → pipelines → one project → all analyses → report. Returns the status (also in <outdir>/status.json).
+    `prepare_options` go to launch.prepare (databases, primer_fwd, primer_rev, skip_cutadapt, amplicon_db,
+    taxonomy_dir, pipelines, sylph_taxonomy). `execute` replaces running run.sh (tests)."""
+    from .wizard import run_project
+    execute = execute or run_script
+    outdir = os.path.abspath(outdir)
+    runs_dir = os.path.join(outdir, "runs")
+    status = {"started": _now(), "reads": os.path.abspath(reads), "samples": os.path.abspath(samples),
+              "runs": {}, "project": None, "analyses": None, "finished": None, "ok": False, "notes": []}
+
+    def save():
+        os.makedirs(outdir, exist_ok=True)
+        with open(os.path.join(outdir, "status.json"), "w", encoding="utf-8") as fh:
+            json.dump(status, fh, indent=1)
+        _summary(outdir, status)
+
+    status["notes"] += launch.prepare(reads, runs_dir, samples, **prepare_options)
+    run_dirs = sorted(d for d in glob.glob(os.path.join(runs_dir, "*")) if os.path.isfile(os.path.join(d, "run.sh")))
+    for d in run_dirs:
+        status["runs"][os.path.basename(d)] = {"state": "waiting", "log": os.path.join(d, "pipeline.log")}
+    save()
+
+    def one(d):
+        r = status["runs"][os.path.basename(d)]
+        r.update(state="running", started=_now())
+        save()
+        code = execute(d, list(nextflow_args or []), profile, r["log"])
+        ok = code == 0 and os.path.isdir(os.path.join(d, "results"))
+        r.update(state="done" if ok else "failed", exit_code=code, finished=_now())
+        save()
+
+    if parallel and len(run_dirs) > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(len(run_dirs)) as pool:
+            list(pool.map(one, run_dirs))
+    else:
+        for d in run_dirs:
+            one(d)
+
+    done = {k: os.path.join(runs_dir, k, "results") for k, v in status["runs"].items() if v["state"] == "done"}
+    if not done:
+        status.update(finished=_now(), notes=status["notes"] + ["no pipeline finished: no project built"])
+        save()
+        return status
+    try:
+        proj = os.path.join(outdir, "project")
+        path, notes = project_from_results(done, samples, proj, name or os.path.basename(outdir))
+        status["notes"] += notes
+        status["project"] = path
+        save()
+        idx = run_project(path, os.path.join(proj, "results"), offline=offline)
+        counts = pd.Series([e.get("status") for e in idx]).value_counts().to_dict()
+        status["analyses"] = {k: int(counts.get(k, 0)) for k in ["ok", "skipped", "failed"]}
+        status["results"] = os.path.join(proj, "results")
+        status["ok"] = all(v["state"] == "done" for v in status["runs"].values()) and status["analyses"]["failed"] == 0
+    except Exception as exc:  # noqa: BLE001 - recorded for the person who reads status.json later
+        status["notes"].append(f"project step stopped: {type(exc).__name__}: {exc}")
+    status["finished"] = _now()
+    save()
+    return status
+
+
+def _summary(outdir: str, s: dict) -> None:
+    lines = [f"# OmiWeave unattended run — {'finished' if s.get('finished') else 'in progress'}", "",
+             f"Started {s['started']}" + (f", finished {s['finished']}" if s.get("finished") else "") + ".", "",
+             "| Pipeline run | State | Log |", "| --- | --- | --- |"]
+    for k, v in s["runs"].items():
+        lines.append(f"| {k} | {v['state']}" + (f" (exit {v['exit_code']})" if v.get("exit_code") else "")
+                     + f" | {v['log']} |")
+    if s.get("analyses"):
+        a = s["analyses"]
+        lines += ["", f"Analyses: {a['ok']} done, {a['skipped']} not applicable, {a['failed']} failed.",
+                  f"Report: {os.path.join(s['results'], 'omiweave_report.html')}",
+                  f"Open in the app: omiweave app {s['results']}"]
+    if s.get("notes"):
+        lines += ["", "## Notes", ""] + [f"- {n}" for n in s["notes"]]
+    with open(os.path.join(outdir, "SUMMARY.md"), "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines) + "\n")
+
+
+# ------------------------------------------------------------------------------------------------ watch
+def _snapshot(inbox: str) -> dict[str, list]:
+    out = {}
+    for root, _, files in os.walk(inbox):
+        for f in files:
+            if f.endswith(READS_EXT) or f in {"reads.tsv", "reads.csv", "READY"}:
+                p = os.path.join(root, f)
+                st = os.stat(p)
+                out[os.path.relpath(p, inbox)] = [st.st_size, int(st.st_mtime)]
+    return out
+
+
+def inbox_reads(inbox: str, data: str, platform: str, outdir: str) -> str:
+    """The reads table for the inbox: <inbox>/reads.tsv if present, else one built from the FASTQ files
+    (`launch.reads_from_folder`, every subfolder too)."""
+    for n in ("reads.tsv", "reads.csv"):
+        if os.path.isfile(os.path.join(inbox, n)):
+            return os.path.join(inbox, n)
+    folders = sorted({os.path.dirname(os.path.join(inbox, p)) for p in _snapshot(inbox) if p.endswith(READS_EXT)})
+    t = pd.concat([launch.reads_from_folder(f, data, platform) for f in folders], ignore_index=True) \
+        if folders else pd.DataFrame()
+    path = os.path.join(outdir, "reads_from_inbox.tsv")
+    os.makedirs(outdir, exist_ok=True)
+    t.to_csv(path, sep="\t", index=False)
+    return path
+
+
+def watch(inbox: str, samples: str, outdir: str, *, data: str = "metagenome", platform: str = "illumina",
+          settle_minutes: float = 10, interval_minutes: float = 5, once: bool = False,
+          log: Callable[[str], None] = print, **auto_options) -> dict | None:
+    """Run `auto` on everything in `inbox` whenever it changed and then stayed unchanged for `settle_minutes`
+    (or contains READY). Samples missing from the sample table are left out with a note until they are added.
+    Returns the last status (once=True: None if nothing to do)."""
+    state_path = os.path.join(outdir, "watch_state.json")
+    os.makedirs(outdir, exist_ok=True)
+    state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {"processed": {}, "seen": {}}
+    last = None
+    while True:
+        snap = _snapshot(inbox)
+        if snap != state.get("seen"):
+            state["seen"], state["changed_at"] = snap, time.time()
+        quiet = time.time() - state.get("changed_at", 0) >= settle_minutes * 60
+        new = {k: v for k, v in snap.items() if state["processed"].get(k) != v and k != "READY"}
+        ready = "READY" in snap or quiet
+        if new and ready:
+            log(f"{_now()} {len(new)} new or changed file(s) in {inbox}: running")
+            reads = inbox_reads(inbox, data, platform, outdir)
+            reads = _known_samples(reads, samples, outdir, log)
+            if reads:
+                last = auto(reads, samples, outdir, **auto_options)
+                log(f"{_now()} run {'finished' if last['ok'] else 'finished with problems'}: "
+                    f"{os.path.join(outdir, 'SUMMARY.md')}")
+            state["processed"] = {k: v for k, v in snap.items() if k != "READY"}
+            if "READY" in snap:
+                try:
+                    os.remove(os.path.join(inbox, "READY"))
+                except OSError:
+                    pass
+        elif new:
+            log(f"{_now()} {len(new)} new file(s); waiting until nothing changes for {settle_minutes:g} min "
+                "(or a READY file appears)")
+        with open(state_path, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, indent=1)
+        if once:
+            return last
+        time.sleep(interval_minutes * 60)
+
+
+def _known_samples(reads: str, samples: str, outdir: str, log) -> str | None:
+    """Drop reads of samples that are not in the sample table yet (they are run once the table has them)."""
+    t = pd.read_csv(reads, sep="," if reads.endswith(".csv") else "\t", dtype=str, keep_default_na=False)
+    st = pd.read_csv(samples, sep="," if samples.endswith(".csv") else "\t", dtype=str, keep_default_na=False)
+    known = set(st.iloc[:, 0])
+    missing = sorted(set(t["sample"]) - known)
+    if missing:
+        log(f"{_now()} not in the sample table yet, left out: {', '.join(missing)}")
+        t = t[t["sample"].isin(known)]
+    if t.empty:
+        log(f"{_now()} no reads of samples in the sample table")
+        return None
+    path = os.path.join(outdir, "reads_used.tsv")
+    t.to_csv(path, sep="\t", index=False)
+    return path
