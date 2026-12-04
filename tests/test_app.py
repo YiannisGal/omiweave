@@ -1,4 +1,5 @@
 """The web app: every page renders without exceptions on the demo project (Streamlit AppTest)."""
+import sys
 import warnings
 
 import pytest
@@ -292,6 +293,7 @@ def test_progress_panel_reads_status_log_and_trace(tmp_path):
     assert any("mag: 5 of 8 tasks" in t for t in texts) and any("ampliseq: done" in t for t in texts), texts
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="the pipelines and their installers need Linux or macOS (WSL)")
 def test_setup_checklist_and_installs(tmp_path, monkeypatch):
     """D-045: tools are found in ~/.omiweave/bin, the downloaded database is offered as the taxprofiler sheet,
     'needed' lists what to install in a working order, installs run in the background (dry run here) and the
@@ -301,7 +303,9 @@ def test_setup_checklist_and_installs(tmp_path, monkeypatch):
     from omiweave import tools
     monkeypatch.setenv("OMIWEAVE_HOME", str(tmp_path / "ow"))
     monkeypatch.setenv("OMIWEAVE_INSTALL_DRYRUN", "1")
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")                    # no nextflow, docker or conda from the system
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")                    # no nextflow or conda from the system
+    for f in ("_docker", "_singularity", "_conda"):                # a computer without any engine (CI has Docker)
+        monkeypatch.setattr(tools, f, lambda: (False, "not installed"))
     rows = {r["key"]: r for r in tools.check_all()}
     assert not rows["nextflow"]["ok"] and not tools.ready(list(rows.values()))
     assert tools.needed(list(rows.values()))[:2] == ["nextflow", "conda"]
