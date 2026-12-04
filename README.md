@@ -147,8 +147,10 @@ omiweave app
 Open <http://localhost:8501> in your browser. The app runs on your computer only; your data do not
 leave it. Stop it with `Ctrl+C` in the terminal.
 
-**First time?** On *Open a project* choose **Demo data**, pick one of the two demos and click *Open the
-demo*:
+![The Home page: three ways in, depending on where your data are](docs/images/home.png)
+
+**First time?** On the *Home* page pick one of the two demos and click *Open the demo*; on the project's
+Overview click *Run every analysis*, then *Read the results*:
 
 - **Gut cohort**: 16 people (cases and controls) sampled at three visits; 16S, MetaPhlAn, HUMAnN and
   metabolites. Cases have fewer butyrate producers and more Enterobacteriaceae.

@@ -220,3 +220,42 @@ def test_browse_picks_folder_and_file(tmp_path):
     at.button(key="pp_samples__usef").click().run()
     assert at.text_input(key="pp_samples").value == str(tmp_path / "samples.tsv")
     assert not at.exception, [e.value for e in at.exception]
+
+
+def _home_then_results():
+    import streamlit as st
+    from omiweave.app import home_page, pages, ui
+    st.session_state["_pages"] = {}
+    ui.inject_css()
+    if st.session_state.get("mdata") is None:
+        home_page.page_home()
+    else:
+        pages.page_results()
+
+
+def test_home_opens_demo_and_results_run_in_app():
+    """Home: the demo card opens a project; Results without a results folder offers 'Run every analysis',
+    which computes every analysis in the app and then shows them."""
+    import os
+    at = st_testing.AppTest.from_function(_home_then_results, default_timeout=300)
+    at.run()
+    assert [h.value for h in at.markdown if "Where are your data" in h.value]
+    at.radio(key="home_demo_which").set_value("gut").run()
+    [b for b in at.button if b.label == "Open the demo"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert at.session_state["mdata"] is not None and at.session_state["results_dir"] is None
+    at.run()                                  # the app switches to another page here; the test shows Results
+    [b for b in at.button if b.label == "Run every analysis"][0].click().run()
+    assert not at.exception, [e.value for e in at.exception]
+    res = at.session_state["results_dir"]
+    assert res and os.path.exists(os.path.join(res, "results_index.json"))
+    assert [s for s in at.selectbox if s.label == "Analysis"]
+
+
+def test_layer_descriptions_in_plain_words():
+    from omiweave.app.ui import analysis_name, describe_layer
+    assert describe_layer({"assay": "amplicon", "marker": "16S", "platform": "ONT"}) == "16S amplicons (ONT)"
+    assert describe_layer({"assay": "metatranscriptome", "feature_type": "function", "platform": "Illumina"}) == \
+        "Metatranscriptome functions (Illumina)"
+    assert describe_layer({"assay": "metaproteome", "feature_type": "protein", "platform": "MS"}) == "Metaproteome proteins (MS)"
+    assert analysis_name("alpha") == "Alpha diversity" and analysis_name("new_thing") == "New thing"

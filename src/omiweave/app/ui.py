@@ -95,6 +95,12 @@ CSS = f"""
 .ox-status-failed {{ color: #9b2f3f; font-weight: 600; }}
 .ox-status-skipped {{ color: {SILT}; }}
 [data-testid="stSidebar"] {{ background: {PANEL}; }}
+/* home: one card per way in; the stripe is the stratum the data sit in */
+.ox-path-stripe {{ height: 6px; border-radius: 3px; margin: 0.1rem 0 0.9rem 0; }}
+.ox-path-need {{ color: {SILT}; font-size: 0.86rem; margin: 0.2rem 0 0.8rem 0; }}
+.ox-open-now {{ border: 1px solid {RULE}; border-left: 4px solid {SULFUR}; border-radius: 6px; padding: 0.6rem 0.9rem;
+               margin: 0 0 1.4rem 0; background: #fff; }}
+.ox-settings-line {{ color: {SILT}; font-size: 0.82rem; margin: -0.3rem 0 0.4rem 0; }}
 :focus-visible {{ outline: 2px solid {SULFUR} !important; outline-offset: 2px; }}
 @media (max-width: 760px) {{ .ox-band {{ grid-template-columns: 1fr; gap: 0.1rem; }} }}
 @media (prefers-reduced-motion: reduce) {{ * {{ transition: none !important; animation: none !important; }} }}
@@ -124,8 +130,7 @@ def core(mdata, active: str | None = None, compact: bool = False) -> None:
     for i, lay in enumerate(mdata.mod):
         info = layer_info(mdata, lay)
         colour = colours[i]
-        method = ", ".join(x for x in [info.get("assay"), info.get("marker") or None, info.get("platform")] if x and x != "other") \
-            or ", ".join(x for x in [info.get("omic"), info.get("feature_type")] if x)
+        method = describe_layer(info)
         cls = "ox-band" + (" light" if _light(colour) else "") + (" active" if lay == active else "")
         rows.append(f'<div class="{cls}" style="background:{colour}"><span><b>{html.escape(lay)}</b></span>'
                     f'<span class="ox-meta">{html.escape(method)}</span>'
@@ -140,6 +145,45 @@ def link(page: str, label: str) -> None:
     target = st.session_state.get("_pages", {}).get(page)
     if target is not None:
         st.page_link(target, label=label)
+
+
+def go(page: str) -> None:
+    """Switch to another page of the app (no-op when pages are not registered, e.g. in tests)."""
+    target = st.session_state.get("_pages", {}).get(page)
+    if target is not None:
+        st.switch_page(target)
+
+
+KIND_WORDS = {"counts": "read counts", "estimated_counts": "estimated read counts", "relative": "relative abundance",
+              "intensity": "intensities (MS)", "spectral_counts": "spectral counts", "coverage": "coverage",
+              "presence": "presence/absence"}
+
+
+ANALYSIS_NAMES = {"composition": "Composition", "alpha": "Alpha diversity", "beta": "Beta diversity",
+                  "differential": "Differential abundance", "lefse": "Biomarkers (LEfSe-style)", "core": "Core members",
+                  "environment": "Environment", "reference": "Distance to a reference", "network": "Network",
+                  "concordance": "Do the layers agree (concordance)", "method_comparison": "Method comparison",
+                  "taxon_evidence": "Taxon evidence across layers", "activity": "Activity (RNA/DNA/protein)",
+                  "mfa": "Joint ordination (MFA)", "mofa": "Joint factors (MOFA)"}
+
+
+def analysis_name(key: str) -> str:
+    return ANALYSIS_NAMES.get(key, key.replace("_", " ").capitalize())
+
+
+def describe_layer(info: dict) -> str:
+    """A layer in plain words, e.g. '16S amplicons (ONT)', 'Metatranscriptome functions (Illumina)'."""
+    assay, ft = info.get("assay", ""), info.get("feature_type", "")
+    what = {
+        "amplicon": f"{info.get('marker') or 'Marker gene'} amplicons",
+        "metagenome": "Metagenome " + {"taxon": "taxa", "function": "functions", "gene": "genes"}.get(ft, ft or "profile"),
+        "mag": "MAG " + ("functions" if ft == "function" else "abundance"),
+        "metatranscriptome": "Metatranscriptome " + {"function": "functions", "gene": "genes"}.get(ft, ft or "profile"),
+        "metaproteome": "Metaproteome " + {"function": "functions", "protein": "proteins"}.get(ft, ft or "profile"),
+        "metabolome": "Metabolites",
+    }.get(assay, (assay or info.get("omic", "layer")).capitalize())
+    plat = info.get("platform")
+    return what + (f" ({plat})" if plat and plat not in {"other", "none"} else "")
 
 
 def title(text: str, lede: str | None = None) -> None:

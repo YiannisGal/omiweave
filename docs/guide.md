@@ -55,14 +55,18 @@ The demos are made-up data with known effects built in, so you can see what resu
 before using your own.
 
 1. Start the app (see "Install and start" below) and open it in your browser.
-2. On **Open a project**, choose **Demo data** and pick a demo:
+2. On **Home**, in the card *See what OmiWeave does*, pick a demo:
    - **Gut cohort**: 16 people (cases and controls) sampled at three visits; 16S, MetaPhlAn,
      HUMAnN and metabolites. Cases have fewer butyrate producers and more Enterobacteriaceae.
    - **Sediment core**: 24 samples along a chemical gradient; seven layers from 16S to proteins.
-3. Click **Open the demo**. The coloured bands show the layers of the project.
-4. Go to **Explore a layer**. Choose a layer and an analysis, e.g. *Differential abundance* with
+3. Click **Open the demo**. The app moves to the project's **Overview**: the coloured bands show the
+   layers, and the table says what each one is.
+4. Click **Run every analysis** (20 seconds for the gut cohort, about a minute for the sediment core),
+   then **Read the results**: pick a layer and an analysis.
+5. To change a setting and recompute one analysis, go to **Explore a layer**. Choose a layer and an analysis, e.g. *Differential abundance* with
    "Compare groups by: diagnosis". Read the summary, then open "What this result does not show".
-5. Try **Networks** and **Integration** the same way.
+6. Try **Networks** and **Integration** the same way. Settings such as the grouping column are in the
+   sidebar under **Analysis settings**.
 
 From the command line the same demo is:
 

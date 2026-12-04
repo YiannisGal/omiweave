@@ -25,10 +25,12 @@ def project():
     return S.get("mdata")
 
 
-def open_project(mdata, label: str, results_dir: str | None = None) -> None:
+def open_project(mdata, label: str, results_dir: str | None = None, project_dir: str | None = None) -> None:
     S["mdata"] = mdata
     S["label"] = label
     S["results_dir"] = results_dir
+    S["project_dir"] = project_dir or (os.path.dirname(results_dir.rstrip("/")) if results_dir else None)
+    S.pop("open_warnings", None)
     for k in ["group", "env", "rank"]:
         S.pop(k, None)
 
@@ -79,27 +81,36 @@ def sidebar_settings() -> None:
     cats = [c for c in meta.columns if not pd.api.types.is_numeric_dtype(meta[c])]
     nums = [c for c in meta.columns if pd.api.types.is_numeric_dtype(meta[c])]
     st.sidebar.markdown(f"**{cfg['project']}**")
-    st.sidebar.caption("Settings for analyses you compute on the Explore, Networks and Integration pages. "
-                       "The Results page shows what the project run computed, with the project's own settings.")
+    line = st.sidebar.empty()
+    box = st.sidebar.expander("Analysis settings", expanded=False)
+    box.caption("Used on the Explore, Networks and Integration pages. The Results page keeps the settings the "
+                "project run used.")
     first = cfg["groups"][0] if cfg["groups"] and cfg["groups"][0] in cats else None
-    g = st.sidebar.selectbox("Compare groups by", ["no grouping"] + cats,
+    g = box.selectbox("Compare groups by", ["no grouping"] + cats,
                              index=1 + cats.index(first) if first else 0, key="group_sel")
     S["group"] = None if g == "no grouping" else g
-    S["env"] = st.sidebar.multiselect("Environmental variables", nums,
+    S["env"] = box.multiselect("Environmental variables", nums,
                                       default=[e for e in cfg["environment"] if e in nums] or nums[:8], key="env_sel")
     r = cfg["analysis"].get("rank", "genus")
-    S["rank"] = st.sidebar.selectbox("Taxonomic rank", RANKS + ["feature"], index=(RANKS + ["feature"]).index(r)
+    S["rank"] = box.selectbox("Taxonomic rank", RANKS + ["feature"], index=(RANKS + ["feature"]).index(r)
                                      if r in RANKS else RANKS.index("genus"), key="rank_sel")
     p_opts = [99, 199, 499, 999, 1999]
     p_def = int(cfg["analysis"].get("permutations", 199))
-    S["perm"] = st.sidebar.select_slider("Permutations", p_opts, value=p_def if p_def in p_opts else 199, key="perm_sel")
+    S["perm"] = box.select_slider("Permutations", p_opts, value=p_def if p_def in p_opts else 199, key="perm_sel")
     none = "none (samples independent)"
     st_default = cfg["analysis"].get("strata")
     opts = [none] + cats
-    pick = st.sidebar.selectbox("Repeated samples per", opts, index=opts.index(st_default) if st_default in opts else 0,
+    pick = box.selectbox("Repeated samples per", opts, index=opts.index(st_default) if st_default in opts else 0,
                                 key="strata_sel", help="Column naming the subject, site, core or plot when several "
                                                        "samples come from one. Tests then use these units as replicates.")
     S["strata"] = None if pick == none else pick
+    line.markdown(f'<p class="ox-settings-line">Groups: {S["group"] or "none"} · rank: {S["rank"]} · '
+                  f'{len(S["env"])} environmental variables' + (f' · repeated per {S["strata"]}' if S["strata"] else "")
+                  + "</p>", unsafe_allow_html=True)
+    if st.sidebar.button("Close this project", key="close_project"):
+        for k in ["mdata", "label", "results_dir", "project_dir"]:
+            S.pop(k, None)
+        ui.go("home")
 
 
 def rank_for(layer: str) -> str | None:
@@ -110,11 +121,45 @@ def rank_for(layer: str) -> str | None:
 
 def _need_project() -> bool:
     if project() is None:
-        ui.title("No project open", "Open a project first: a folder written by omiweave run, a project file, a "
-                                    "configuration, or the demo.")
-        ui.link("open", "Open a project")
+        ui.title("No project open yet", "This page works on an open project. Try the demo to see it with data, or "
+                                        "open or build your own.")
+        from .home_page import _demo_button
+        _demo_button("need_demo", "Open the demo here")
+        c1, c2 = st.columns(2)
+        with c1:
+            ui.link("open", "Open a project")
+        with c2:
+            ui.link("new", "Start a new project")
         return False
     return True
+
+
+def run_everything(m) -> None:
+    """The project run of `omiweave run`, from the app: every analysis, with a progress bar. Results go to
+    <project folder>/results when the folder is known, else to a temporary folder."""
+    from omiweave.pipeline import run_all
+    base = S.get("project_dir")
+    out = os.path.join(base, "results") if base and os.access(base, os.W_OK) else tempfile.mkdtemp(prefix="omiweave_results_")
+    bar = st.progress(0.0, text="Starting")
+
+    def progress(i, n, label):
+        bar.progress(min(i / max(n, 1), 1.0), text=f"{i + 1} of {n}: {label}" if n > 1 else label)
+    try:
+        run_all(m, out, progress=progress)
+    except Exception as exc:  # noqa: BLE001
+        st.error(f"The run stopped: {type(exc).__name__}: {exc}")
+        return
+    S["results_dir"] = out
+    st.rerun()
+
+
+def _run_offer(m, key: str) -> None:
+    n = m.n_obs * sum(a.n_vars for a in m.mod.values())
+    guess = "about a minute" if n < 20_000 else "a few minutes" if n < 500_000 else "a while (large project)"
+    st.markdown(f"Run every analysis that fits this project's data. It takes {guess}; the results stay in this "
+                "session" + (f" and are saved in `{S['project_dir']}/results`" if S.get("project_dir") else "") + ".")
+    if st.button("Run every analysis", type="primary", key=key):
+        run_everything(m)
 
 
 # ----------------------------------------------------------------------- open page
@@ -123,13 +168,8 @@ def page_open() -> None:
              "OmiWeave reads the outputs of your upstream pipelines (amplicons, read profiles, MAGs, isolates, "
              "metatranscriptomes, metaproteomes, environmental data) into one project. Open one that is already "
              "built, build one from a configuration file, or try the demo.")
-    st.markdown("Starting with your own data? Use **New project**: it walks you through adding your files. "
-                "First time here? Open a demo, or read the guide.")
-    c1, c2, _ = st.columns([1, 1, 3])
-    with c1:
-        ui.link("new", "New project")
-    with c2:
-        ui.link("guide", "Guide")
+    st.markdown("Starting with your own files? Use **New project**, which walks you through adding them.")
+    ui.link("new", "New project")
     how = st.segmented_control("Source", ["Demo data", "Results folder", "Configuration file", "Upload a project file"],
                                default="Demo data", key="open_how")
     if how == "Results folder":
@@ -146,7 +186,7 @@ def page_open() -> None:
                          f"(or use 'Configuration file' to build the project).")
             else:
                 open_project(_load(h5, os.path.getmtime(h5)), os.path.basename(os.path.dirname(h5.rstrip("/"))) or h5, res)
-                st.success(f"Opened {h5}" + ("" if res else " (no precomputed results in this folder)"))
+                ui.go("overview")
     elif how == "Configuration file":
         st.markdown("A project YAML (see docs/configuration.md). The project is built here; run "
                     "`omiweave run <yaml>` on the command line to also precompute every analysis.")
@@ -163,10 +203,9 @@ def page_open() -> None:
                 else:
                     with st.spinner("Reading the layers…"):
                         m = build_project(cfg)
-                    open_project(m, cfg.project)
-                    st.success(f"Built {cfg.project}: {len(m.mod)} layers, {m.n_obs} samples.")
-                    for w in warnings:
-                        st.warning(w)
+                    open_project(m, cfg.project, project_dir=os.path.dirname(os.path.abspath(os.path.expanduser(path.strip()))))
+                    S["open_warnings"] = list(warnings)
+                    ui.go("overview")
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Could not build the project: {type(exc).__name__}: {exc}")
     elif how == "Upload a project file":
@@ -176,7 +215,7 @@ def page_open() -> None:
             with open(p, "wb") as fh:
                 fh.write(up.getbuffer())
             open_project(load_project(p), up.name)
-            st.success(f"Opened {up.name}.")
+            ui.go("overview")
     else:
         from omiweave.demo import DEMOS
         st.markdown("Made-up data in the native formats of the upstream tools, with known effects built in, so you can "
@@ -184,7 +223,7 @@ def page_open() -> None:
         which = st.radio("Demo", list(DEMOS), format_func=lambda k: DEMOS[k][0], key="demo_which")
         if st.button("Open the demo", type="primary"):
             open_project(_demo(which), f"Demo: {which}")
-            st.success("Demo opened.")
+            ui.go("overview")
     if project() is not None:
         st.divider()
         st.markdown(f"Open now: **{S.get('label')}**")
@@ -204,19 +243,32 @@ def page_overview() -> None:
     ui.core(m)
     st.markdown('<p class="ox-core-caption">Each band is one layer: one table of one omic from one method.</p>',
                 unsafe_allow_html=True)
+    for w in S.get("open_warnings", []):
+        st.warning(w)
+    st.markdown("## Next")
     res_dir = S.get("results_dir")
     if res_dir:
         idx = json.load(open(os.path.join(res_dir, "results_index.json"), encoding="utf-8"))
         c = ui.status_counts(idx)
         failed = f", and **{c['failed']} failed**" if c["failed"] else ", none failed"
-        st.markdown(f"The pipeline computed **{c['ok']} analyses** for this project; {c['skipped']} did not apply to its "
+        st.markdown(f"**{c['ok']} analyses** are ready for this project; {c['skipped']} did not apply to its "
                     f"data{failed}.")
         ui.link("results", "Read the results")
+    else:
+        _run_offer(m, "overview_run")
+    st.markdown("Or work on one question at a time: **Explore a layer** (diversity, composition, differences "
+                "between groups, environment), **Networks** (which taxa go together), **Integration** (do the layers "
+                "agree).")
     st.markdown("## Layers")
-    keep = ["omic", "assay", "feature_type", "platform", "read_type", "kind", "marker", "target", "format", "source"]
-    rows = [dict(layer=n, samples=m.mod[n].n_obs, features=m.mod[n].n_vars,
-                 **{k: layer_info(m, n).get(k, "") for k in keep}) for n in m.mod]
+    rows = [{"layer": n, "what it is": ui.describe_layer(layer_info(m, n)), "samples": m.mod[n].n_obs,
+             "features": m.mod[n].n_vars, "values": ui.KIND_WORDS.get(layer_info(m, n).get("kind", ""),
+                                                                      layer_info(m, n).get("kind", ""))}
+            for n in m.mod]
     st.dataframe(pd.DataFrame(rows).set_index("layer"), width="stretch")
+    with st.expander("All layer descriptors (what decides which methods apply)"):
+        keep = ["omic", "assay", "feature_type", "platform", "read_type", "kind", "marker", "target", "format", "source"]
+        st.dataframe(pd.DataFrame([dict(layer=n, **{k: layer_info(m, n).get(k, "") for k in keep}) for n in m.mod])
+                     .set_index("layer"), width="stretch")
     left, right = st.columns(2)
     with left:
         with st.expander("Notes from reading each layer"):
@@ -244,11 +296,12 @@ def page_results() -> None:
     if not _need_project():
         return
     res_dir = S.get("results_dir")
-    ui.title("Results", "Everything omiweave run computed for this project, as it was computed. Nothing is recalculated here.")
+    ui.title("Results", "Every analysis computed for this project, layer by layer, as it was computed. To change a "
+                        "setting and recompute one analysis, use Explore a layer, Networks or Integration.")
     if not res_dir:
-        st.markdown('<div class="ox-skip">This project was opened without a results folder. Run '
-                    '<code>omiweave run omiweave.yaml -o results</code> and open the results folder, or compute single '
-                    'analyses on the Explore, Networks and Integration pages.</div>', unsafe_allow_html=True)
+        st.markdown("No results yet for this project.")
+        _run_offer(project(), "results_run")
+        st.caption("On a server you can also run `omiweave run omiweave.yaml -o results` and open the results folder.")
         return
     idx = json.load(open(os.path.join(res_dir, "results_index.json"), encoding="utf-8"))
     for e in idx:
@@ -262,7 +315,7 @@ def page_results() -> None:
     if not entries:
         st.markdown('<div class="ox-skip">No analysis produced results for this layer.</div>', unsafe_allow_html=True)
     else:
-        labels = [f"{e['analysis']}" + (f" · {e['tag'].replace(lay + '_', '')}" if e.get("tag") and e["tag"] != lay else "")
+        labels = [ui.analysis_name(e["analysis"]) + (f" · {e['tag'].replace(lay + '_', '')}" if e.get("tag") and e["tag"] != lay else "")
                   for e in entries]
         pick = c2.selectbox("Analysis", range(len(entries)), format_func=lambda i: labels[i]
                             + ("  (failed)" if entries[i]["status"] == "failed" else ""), key="res_pick")
