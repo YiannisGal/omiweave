@@ -21,6 +21,74 @@ def read_table_preview(path: str, nrows: int | None = None) -> pd.DataFrame:
     return pd.read_csv(path, sep=sep, nrows=nrows, low_memory=False)
 
 
+SAMPLE_TABLE_NEEDED = ("A sample table: a tab-separated (.tsv) or comma-separated (.csv) text file with one row per "
+                       "sample. One column holds the sample IDs exactly as in your data files; other columns describe "
+                       "the samples (site, treatment, depth, pH, …).")
+
+
+def file_problem(path: str) -> str | None:
+    """A plain-words reason why `path` cannot be a table at all (binary, Excel, sequences, empty), else None."""
+    low = path.lower()
+    if re.search(r"\.(xlsx|xlsm|xls|ods)$", low):
+        return "This is a spreadsheet file (Excel or similar). Save it as tab-separated text (.tsv) or CSV first."
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        return f"The file cannot be opened: {exc.strerror or exc}."
+    if size == 0:
+        return "The file is empty."
+    import gzip
+    try:
+        opener = gzip.open if low.endswith(".gz") else open
+        with opener(path, "rb") as fh:
+            head = fh.read(4096)
+    except OSError as exc:
+        return f"The file cannot be read: {exc}."
+    if head[:4] in (b"PK\x03\x04", b"\xd0\xcf\x11\xe0"):
+        return "This is a spreadsheet or other packed file, not a text table. Save it as tab-separated text (.tsv) or CSV."
+    if head[:8] == b"\x89HDF\r\n\x1a\n":
+        return "This is an HDF5 file (for example a project file, project.h5mu), not a text table."
+    if head[:4] == b"\x89PNG" or head[:3] == b"\xff\xd8\xff" or head[:4] == b"%PDF":
+        return "This is an image or a PDF, not a table."
+    try:
+        text = head.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            text = head.decode("latin-1")
+            if sum(c < 9 or 13 < c < 32 for c in head) > 4:
+                return "This is not a text file (it contains binary data)."
+        except UnicodeDecodeError:
+            return "This is not a text file."
+    first = text.lstrip()[:1]
+    if first == ">":
+        return "This is a sequence file (FASTA), not a table."
+    if first == "@" and "\n+" in text:
+        return "This is a reads file (FASTQ), not a table."
+    return None
+
+
+def check_sample_table(path: str) -> tuple[pd.DataFrame | None, str | None]:
+    """(table, None) when `path` can be the sample table, else (None, plain-words problem)."""
+    from .catalog import detect
+    prob = file_problem(path)
+    if prob:
+        return None, prob
+    try:
+        df = read_table_preview(path)
+    except (ValueError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        return None, f"The file could not be read as a table ({str(exc).splitlines()[0][:120]})."
+    if df.shape[1] == 0 or len(df) == 0:
+        return None, "The table has no samples: it needs a header line and then one row per sample."
+    if len(df) < 2:
+        return None, "The table has only one sample; OmiWeave needs at least two."
+    kind, _ = detect(path)
+    if kind:
+        from .catalog import DATA_TYPES
+        return None, (f"This looks like a data layer ({DATA_TYPES[kind].label}), not a sample table. Add it as a layer "
+                      "in the next step.")
+    return df, None
+
+
 def guess_id_column(df: pd.DataFrame) -> str:
     for c in df.columns:
         if re.fullmatch(r"(?i)#?\s*(sample[_ ]?id|sample|samples|id|sample[_ ]?name)", str(c)):

@@ -39,7 +39,11 @@ def _add_folder() -> None:
             if not os.path.isdir(f):
                 st.error(f"Not a folder: {f}")
                 return
-            new = launch.reads_from_folder(f, data, plat)
+            try:
+                new = launch.reads_from_folder(f, data, plat)
+            except OSError as exc:
+                st.error(f"This folder cannot be read: {exc.strerror or exc}.")
+                return
             if new.empty:
                 st.warning("No .fastq.gz or .fq.gz files in this folder.")
                 return

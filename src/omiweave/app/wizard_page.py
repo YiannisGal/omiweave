@@ -67,8 +67,8 @@ def file_input(label: str, key: str, help: str = "", multiple: bool = False, sub
     how = st.radio(label + ("" if required else " (optional)"), ["Upload", "Path on this computer"], horizontal=True,
                    key=f"{key}_how", help=help or None)
     if how == "Upload":
-        up = st.file_uploader("Choose file" + ("s" if multiple else ""), accept_multiple_files=multiple, key=f"{key}_up",
-                              label_visibility="collapsed")
+        up = st.file_uploader("Choose file" + ("s" if multiple else ""), accept_multiple_files=multiple,
+                              key=f"{key}_up_{S.get(f'{key}_v', 0)}", label_visibility="collapsed")
         if not up:
             return None
         paths = _save_uploads(up if multiple else [up], sub)
@@ -91,6 +91,21 @@ def file_input(label: str, key: str, help: str = "", multiple: bool = False, sub
     return p
 
 
+def _remove_file(key: str) -> None:
+    S[f"{key}_v"] = S.get(f"{key}_v", 0) + 1          # a new uploader: the wrong file is gone
+    S[f"{key}_path"] = ""
+
+
+def reject(key: str, problem: str, needed: str, example: str | None = None) -> None:
+    """A file that cannot be used: say why, what is needed, and offer to remove it. Nothing else on the page breaks."""
+    st.error(f"**This file cannot be used.** {problem}")
+    st.markdown(f"**What is needed:** {needed}")
+    if example:
+        with st.expander("What a correct file looks like", expanded=True):
+            st.code(example, language=None)
+    st.button("Remove this file", key=f"{key}_remove", on_click=_remove_file, args=(key,), type="primary")
+
+
 # --------------------------------------------------------------------------- steps
 def _step_project() -> None:
     w = _w()
@@ -103,6 +118,15 @@ def _step_project() -> None:
                            f"wz_folder_{_slug(name)}", default=w["folder"] or default)
     w["name"], w["folder"] = name.strip(), os.path.expanduser(folder.strip())
     ok = bool(w["name"] and w["folder"])
+    if ok:
+        try:
+            os.makedirs(w["folder"], exist_ok=True)
+            if not os.access(w["folder"], os.W_OK):
+                raise PermissionError("no permission to write here")
+        except OSError as exc:
+            st.error(f"OmiWeave cannot create or write to this folder ({getattr(exc, 'strerror', None) or exc}). "
+                     "Choose a folder in your home folder.")
+            ok = False
     if ok and os.path.exists(os.path.join(w["folder"], "omiweave.yaml")):
         st.info("This folder already holds a project; finishing the wizard overwrites its omiweave.yaml.")
     _nav(next_ok=ok)
@@ -124,10 +148,11 @@ def _step_samples() -> None:
     if not w["samples"]:
         _nav(next_ok=False)
         return
-    try:
-        df = wz.read_table_preview(w["samples"])
-    except Exception as exc:  # noqa: BLE001
-        st.error(f"Could not read {w['samples']}: {exc}")
+    df, problem = wz.check_sample_table(w["samples"])
+    if problem:
+        reject("wz_samples", problem, wz.SAMPLE_TABLE_NEEDED,
+               "sample_id\tsite\ttreatment\tpH\nS01\tA\tcontrol\t7.1\nS02\tA\twarmed\t6.9\nS03\tB\tcontrol\t7.4")
+        w["samples"] = None
         _nav(next_ok=False)
         return
     st.caption(f"{os.path.basename(w['samples'])}: {len(df)} rows × {len(df.columns)} columns")
@@ -239,6 +264,12 @@ def _step_layers() -> None:
                       help="The output of your upstream tool. Several files allowed for per-sample outputs "
                            "(Bracken, CoverM).")
     first = main[0] if isinstance(main, list) else main
+    bad = wz.file_problem(first) if first else None
+    if bad:
+        reject(f"wz_l{n}_table", bad, "The table your upstream tool wrote: text, tab- or comma-separated, features in "
+               "rows and samples in columns (or the tool's own format). The data types below show an example of each.")
+        _nav(next_ok=bool(w["layers"]))
+        return
     guess, why = detect(first) if first else (None, "")
     keys = list(DATA_TYPES)
     if first:
@@ -301,12 +332,18 @@ def _step_layers() -> None:
         st.error(f"A layer called {name} exists already; choose another name.")
         _nav()
         return
+    err = S.get("wz_layer_error")
+    if err and err[:3] == (n, dkey, str(main)):
+        reject(f"wz_l{n}_table", f"It could not be read as {dt.label}: {err[3]}",
+               f"{dt.what} Written by: {dt.tools}. If the file is right, choose its data type above.", dt.example)
     if st.button("Check and add this layer", type="primary", key=f"wz_l{n}_add"):
+        S.pop("wz_layer_error", None)
         spec = wz.layer_entry(dkey, files, choices, options)
         with st.spinner("Reading the file as the project build will…"):
             res = wz.check_layer(name, spec, w["samples"], w["id_col"], w["folder"])
         if res.get("error"):
-            st.error(f"This layer cannot be read: {res['error']}")
+            S["wz_layer_error"] = (n, dkey, str(main), res["error"])
+            st.rerun()
         elif res["n_samples"] == 0:
             st.error(f"None of the {res['n_columns']} sample columns match the IDs in '{w['id_col']}' of the sample "
                      f"table (file: {', '.join(res['unmatched'][:5])}…). Add a sample name map above (two columns: "

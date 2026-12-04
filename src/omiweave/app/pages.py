@@ -186,8 +186,15 @@ def page_open() -> None:
                 st.error(f"No project.h5mu in {folder}. Point to the output folder of omiweave run "
                          f"(or use 'Configuration file' to build the project).")
             else:
-                open_project(_load(h5, os.path.getmtime(h5)), os.path.basename(os.path.dirname(h5.rstrip("/"))) or h5, res)
-                ui.go("overview")
+                try:
+                    m = _load(h5, os.path.getmtime(h5))
+                except Exception as exc:  # noqa: BLE001
+                    st.error(f"**{h5} cannot be opened** ({type(exc).__name__}). It may be incomplete (a run that "
+                             "stopped) or from another program. Run `omiweave run` again to rewrite it, or open the "
+                             "configuration file instead.")
+                else:
+                    open_project(m, os.path.basename(os.path.dirname(h5.rstrip("/"))) or h5, res)
+                    ui.go("overview")
     elif how == "Configuration file":
         st.markdown("A project YAML (see docs/configuration.md). The project is built here; run "
                     "`omiweave run <yaml>` on the command line to also precompute every analysis.")
@@ -210,13 +217,25 @@ def page_open() -> None:
             except Exception as exc:  # noqa: BLE001
                 st.error(f"Could not build the project: {type(exc).__name__}: {exc}")
     elif how == "Upload a project file":
-        up = st.file_uploader("project.h5mu written by omiweave build or omiweave run", type=["h5mu"])
+        up = st.file_uploader("project.h5mu written by omiweave build or omiweave run", type=["h5mu"],
+                              key=f"open_up_{S.get('open_up_v', 0)}")
         if up:
             p = os.path.join(tempfile.mkdtemp(), "project.h5mu")
             with open(p, "wb") as fh:
                 fh.write(up.getbuffer())
-            open_project(load_project(p), up.name)
-            ui.go("overview")
+            try:
+                m = load_project(p)
+            except Exception:  # noqa: BLE001
+                st.error(f"**{up.name} cannot be used.** It is not a project file written by OmiWeave, or it is "
+                         "incomplete.")
+                st.markdown("**What is needed:** `project.h5mu` from the results folder of `omiweave run`. To start from "
+                            "your own tables instead, use *New project*.")
+                if st.button("Remove this file", type="primary", key="open_remove"):
+                    S["open_up_v"] = S.get("open_up_v", 0) + 1
+                    st.rerun()
+            else:
+                open_project(m, up.name)
+                ui.go("overview")
     else:
         from omiweave.demo import DEMOS
         st.markdown("Made-up data in the native formats of the upstream tools, with known effects built in, so you can "
@@ -322,7 +341,13 @@ def page_results() -> None:
         st.caption("On a server you can also run `omiweave run omiweave.yaml -o results` and open the results folder.")
         return
     ip = os.path.join(res_dir, "results_index.json")
-    idx = [dict(e) for e in _index(ip, os.path.getmtime(ip))]
+    try:
+        idx = [dict(e) for e in _index(ip, os.path.getmtime(ip))]
+    except (OSError, ValueError) as exc:
+        st.error(f"The results list of this folder cannot be read ({type(exc).__name__}): the run may have stopped "
+                 "before the end. Run the analyses again.")
+        _run_offer(project(), "results_rerun")
+        return
     for e in idx:
         e["_layer"] = _entry_layer(e)
     where = ["integration"] + [x for x in project().mod if any(e["_layer"] == x for e in idx)]

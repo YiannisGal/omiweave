@@ -147,6 +147,46 @@ def link(page: str, label: str) -> None:
         st.page_link(target, label=label)
 
 
+_KEEP_PREFIXES = ("explore_", "ex_", "nw_", "in_", "res_", "pp_")
+_NOT_SETTABLE = ("_b", "_go", "_btn", "__used", "__usef", "_add", "_load", "_write", "_auto", "_open_results",
+                 "_remove", "_editor")
+
+
+def keep_widget_state() -> None:
+    """Keep the choices on the analysis pages when you go to another page and come back. Streamlit forgets the
+    controls of a page that is not shown; writing their values back to the session keeps them, so the page returns
+    as it was and shows the kept result instead of recomputing. Buttons, file pickers and editable tables cannot be
+    restored this way and are skipped."""
+    ss = st.session_state
+    for k in list(ss.keys()):
+        name = str(k)
+        if name.startswith(_KEEP_PREFIXES) and not name.endswith(_NOT_SETTABLE) and "_up_" not in name:
+            try:
+                ss[k] = ss[k]
+            except Exception:  # noqa: BLE001 - a widget type that refuses: leave it to Streamlit
+                pass
+
+
+def safely(run_page) -> None:
+    """Run a page; anything unexpected becomes a short message with a way out, not a broken page (the app keeps
+    working and nothing needs a browser refresh). Streamlit's own reruns and page switches pass through."""
+    try:
+        run_page()
+    except Exception as exc:  # noqa: BLE001 - Streamlit's reruns/page switches are BaseException: not caught here
+        import traceback
+        st.error("**Something went wrong on this page.** Your project and your other pages are not affected.")
+        st.markdown(f"What happened: `{type(exc).__name__}: {str(exc)[:300]}`")
+        c1, c2 = st.columns(2)
+        if c1.button("Start this page again", type="primary", key="safely_reset"):
+            page_prefixes = ("ex_", "explore_", "nw_", "in_", "res_", "pp_", "wz_", "open_", "setup_")
+            for k in [k for k in st.session_state if str(k).startswith(page_prefixes)]:
+                st.session_state.pop(k, None)
+            forget_results()
+            st.rerun()
+        with c2.expander("Details for a bug report"):
+            st.code(traceback.format_exc()[-3000:], language=None)
+
+
 def go(page: str) -> None:
     """Switch to another page of the app (no-op when pages are not registered, e.g. in tests)."""
     target = st.session_state.get("_pages", {}).get(page)

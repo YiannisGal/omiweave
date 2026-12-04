@@ -33,8 +33,9 @@ P = {
 }
 st.session_state["_pages"] = P
 pages.open_from_env()
+ui.keep_widget_state()
 nav = st.navigation({"Start": [P["home"], P["open"], P["new"], P["prepare"], P["setup"], P["guide"]],
                      "Project": [P["overview"], P["results"]],
                      "Analyse": [P["explore"], P["networks"], P["integration"]]})
 pages.sidebar_settings()
-nav.run()
+ui.safely(nav.run)

@@ -382,3 +382,86 @@ def test_integration_concordance_stays():
     assert not at.exception, [e.value for e in at.exception]
     at.run()
     assert [e for e in at.expander if e.label.startswith("Tables")]
+
+
+def _switching(name: str):
+    """Like the app: widget values kept across pages, then the page chosen in session state."""
+    import tempfile
+    import streamlit as st
+    from omiweave.app import pages, ui
+    from omiweave.config import load_config
+    from omiweave.demo import make_demo
+    from omiweave.model import build_project
+    if "mdata" not in st.session_state:
+        st.session_state["mdata"] = build_project(load_config(make_demo(tempfile.mkdtemp())))
+        st.session_state["results_dir"] = None
+    st.session_state["_pages"] = {}
+    ui.keep_widget_state()
+    ui.inject_css()
+    pages.sidebar_settings()
+    getattr(pages, st.session_state.get("_which", name))()
+
+
+def test_going_back_keeps_choices_and_does_not_recompute():
+    """Ioannis: going to another page and back must not run the analysis again. The choices (analysis, test,
+    sliders) are kept and the kept result is shown."""
+    import time
+    at = st_testing.AppTest.from_function(_switching, args=("page_explore",), default_timeout=120)
+    at.run()
+    at.segmented_control(key="explore_what").set_value("Differential abundance").run()
+    me = [k for k in at.session_state["_results"]]
+    method_key = [w.key for w in at.segmented_control if w.label == "Test"][0]
+    at.segmented_control(key=method_key).set_value("kruskal").run()
+    assert not at.exception, [e.value for e in at.exception]
+    kept = dict(at.session_state["_results"])
+    at.session_state["_which"] = "page_overview"
+    at.run()                                         # another page: Explore's controls are not shown
+    at.session_state["_which"] = "page_explore"
+    t = time.time()
+    at.run()                                         # back
+    assert time.time() - t < 3
+    assert at.segmented_control(key="explore_what").value == "Differential abundance"
+    assert at.segmented_control(key=method_key).value == "kruskal"
+    assert set(at.session_state["_results"]) == set(kept)          # nothing new computed
+    assert me                                                        # (composition was computed on the first view)
+
+
+def test_wrong_files_are_explained_and_removable(tmp_path):
+    """Ioannis: a wrong file must not break the page; say what is wrong, what is needed, and let it be removed."""
+    png = tmp_path / "photo.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
+    fasta = tmp_path / "reads.fasta"
+    fasta.write_text(">s1\nACGT\n")
+    at = st_testing.AppTest.from_function(_plain, args=("page_new",), default_timeout=120)
+    at.run()
+    at.text_input(key="wz_name").input("bad files").run()
+    at.text_input(key="wz_folder_bad_files").set_value(str(tmp_path / "proj")).run()
+    [b for b in at.button if b.label == "Next"][0].click().run()
+    at.radio(key="wz_samples_how").set_value("Path on this computer").run()
+    at.text_input(key="wz_samples_path").input(str(png)).run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("image or a PDF" in e.value for e in at.error)
+    assert any("What is needed" in m.value for m in at.markdown)
+    [b for b in at.button if b.label == "Remove this file"][0].click().run()
+    assert at.text_input(key="wz_samples_path").value == ""
+    assert not at.error
+    at.text_input(key="wz_samples_path").input(str(fasta)).run()
+    assert any("sequence file (FASTA)" in e.value for e in at.error)
+    assert not at.exception
+
+
+def test_page_error_is_contained():
+    """Anything unexpected on a page becomes a message with 'Start this page again', not a broken app."""
+    at = st_testing.AppTest.from_function(_broken_page, default_timeout=30)
+    at.run()
+    assert not at.exception, [e.value for e in at.exception]
+    assert any("Something went wrong on this page" in e.value for e in at.error)
+    assert [b for b in at.button if b.label == "Start this page again"]
+
+
+def _broken_page():
+    from omiweave.app import ui
+
+    def page():
+        raise KeyError("a column that is not there")
+    ui.safely(page)
