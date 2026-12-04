@@ -703,7 +703,7 @@ def read_mztab(table: str, design: str | None = None, keep_samples=None, **_) ->
     if len(names) < len(acols):
         if design:
             notes.append(f"{len(acols) - len(names)} assay(s) not found in the design: named assay_<i>.")
-        names.update({c: f"assay_{re.search(r'\d+', c).group()}" for c in acols if c not in names})
+        names.update({c: "assay_" + re.search(r"\d+", c).group() for c in acols if c not in names})
     df = df.drop_duplicates("accession").set_index("accession")
     values = df[acols].replace({"null": np.nan, "": np.nan}).apply(pd.to_numeric, errors="coerce")
     values = values.where(values > 0)            # 0 = not quantified (missing, not absent)

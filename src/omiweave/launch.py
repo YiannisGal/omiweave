@@ -191,7 +191,8 @@ def _yaml(params: dict) -> str:
         if isinstance(v, bool):
             lines.append(f"{k}: {str(v).lower()}")
         else:
-            lines.append(f"{k}: {shlex.quote(str(v)) if re.search(r'[:#{}\\[\\],&*?|<>=!%@` ]', str(v)) else v}")
+            needs_quotes = re.search(r"[:#{}\[\],&*?|<>=!%@` ]", str(v))
+            lines.append(f"{k}: {shlex.quote(str(v)) if needs_quotes else v}")
     return "\n".join(lines) + "\n"
 
 
