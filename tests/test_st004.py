@@ -1751,3 +1751,126 @@ def test_metatdenovo_function_layers(tmp_path):
                             annotation=str(res / "summary_tables/megahit.prodigal.kofamscan.tsv.gz"), function="ko",
                             kofam="best")
     assert sorted(best.values.index) == ["K00002", "K00003", "K00004"]                 # top hit per ORF, no threshold
+
+
+def test_quantms_tmt_dia_readers(tmp_path):
+    """ST-034: MSstats tables (LFQ/DIA and TMT) are summarised to proteins per BioReplicate by median polish, which
+    recovers a simulated 4-fold change from peptides with different ionisation; TMT fractions of one mixture count
+    once; DIA-NN pg_matrix runs are named via the SDRF; scan picks the right table per mode."""
+    from omiweave.io.readers import read_msstats, read_diann_matrix, _median_polish
+    from omiweave.catalog import detect
+    from omiweave.upstream import scan
+    m = np.array([[10.0, 12, np.nan], [20, 22, 21], [15, 17, 16]])   # additive: column effects 0, +2, +1
+    est = _median_polish(m)
+    assert np.allclose(est - est[0], [0, 2, 1])
+    rng = np.random.default_rng(1)
+    rows = []
+    for prot, fc in (("P1", 4.0), ("P2", 1.0), ("DECOY_P9", 1.0)):
+        for k in range(5):
+            base = 2 ** rng.uniform(18, 26)                        # peptides ionise very differently
+            for i, smp in enumerate(["A1", "A2", "B1", "B2"]):
+                f = fc if smp.startswith("B") else 1.0
+                if prot == "P1" and k == 0 and smp == "A2":
+                    continue                                       # one missing value
+                rows.append([prot, f"PEP{prot}{k}", 2, "NA", 0, "L", smp[0], smp, f"run{i}", base * f * rng.normal(1, .02)])
+    lfq = pd.DataFrame(rows, columns=["ProteinName", "PeptideSequence", "PrecursorCharge", "FragmentIon",
+                                      "ProductCharge", "IsotopeLabelType", "Condition", "BioReplicate", "Run",
+                                      "Intensity"])
+    lfq.to_csv(tmp_path / "out_msstats.csv", index=False)
+    imp = read_msstats(str(tmp_path / "out_msstats.csv"))
+    assert sorted(imp.values.index) == ["P1", "P2"] and sorted(imp.values.columns) == ["A1", "A2", "B1", "B2"]
+    lfc = np.log2(imp.values[["B1", "B2"]].mean(axis=1) / imp.values[["A1", "A2"]].mean(axis=1))
+    assert abs(lfc["P1"] - 2) < 0.1 and abs(lfc["P2"]) < 0.1 and imp.kind == "intensity"
+    assert detect(str(tmp_path / "out_msstats.csv"))[0] == "msstats"
+    # TMT: 2 mixtures × 2 fractions, channels → BioReplicate
+    t = []
+    for mix in (1, 2):
+        for frac in (1, 2):
+            for prot, fc in (("P1", 4.0), ("P2", 1.0)):
+                for k in range(4):
+                    base = 2 ** (20 + k)
+                    for ch, smp in (("126", f"A{mix}"), ("127N", f"B{mix}")):
+                        f = fc if smp.startswith("B") else 1.0
+                        t.append([prot, f"PEP{prot}{k}", 2, f"P{k}_{frac}", mix, 1, f"m{mix}_f{frac}", ch,
+                                  smp[0], smp, base * f * (0.5 if frac == 2 else 1)])
+    pd.DataFrame(t, columns=["ProteinName", "PeptideSequence", "Charge", "PSM", "Mixture", "TechRepMixture", "Run",
+                             "Channel", "Condition", "BioReplicate", "Intensity"]).to_csv(tmp_path / "tmt.csv", index=False)
+    it = read_msstats(str(tmp_path / "tmt.csv"))
+    assert sorted(it.values.columns) == ["A1", "A2", "B1", "B2"]
+    assert abs(np.log2(it.values.loc["P1", "B1"] / it.values.loc["P1", "A1"]) - 2) < 1e-6
+    assert any("reference-channel" in n for n in it.notes)
+    # DIA-NN pg_matrix + SDRF
+    pg = pd.DataFrame({"Protein.Group": ["P1", "P2;P3", "DECOY_P9"], "Protein.Ids": ["P1", "P2;P3", "x"],
+                       "Protein.Names": ["a", "b", "c"], "Genes": ["g1", "g2", "g3"],
+                       "First.Protein.Description": ["d1", "d2", "d3"],
+                       "/data/run_1.mzML": [100.0, 50, 1], "/data/run_2.mzML": [400.0, 0, 1]})
+    (tmp_path / "dia/diannsummary").mkdir(parents=True)
+    pg.to_csv(tmp_path / "dia/diannsummary/diann_report.pg_matrix.tsv", sep="\t", index=False)
+    pd.DataFrame({"source name": ["S1", "S2"], "comment[data file]": ["run_1.raw", "run_2.raw"]}).to_csv(
+        tmp_path / "design.sdrf.tsv", sep="\t", index=False)
+    idia = read_diann_matrix(str(tmp_path / "dia/diannsummary/diann_report.pg_matrix.tsv"), str(tmp_path / "design.sdrf.tsv"))
+    assert list(idia.values.columns) == ["S1", "S2"] and list(idia.values.index) == ["P1", "P2;P3"]
+    assert np.isnan(idia.values.loc["P2;P3", "S2"])                  # 0 = not quantified
+    assert detect(str(tmp_path / "dia/diannsummary/diann_report.pg_matrix.tsv"))[0] == "diann"
+    # scan: DIA folder → the pg_matrix (MSstats table noted, not added); TMT folder → the MSstats table
+    (tmp_path / "dia/convert2msstats").mkdir()
+    lfq.to_csv(tmp_path / "dia/convert2msstats/out_msstats.csv", index=False)
+    found, notes = scan(str(tmp_path / "dia"))
+    assert [f.dtype for f in found] == ["diann"] and any("out_msstats.csv not added" in n for n in notes)
+    (tmp_path / "tmt/msstatsconverter").mkdir(parents=True)
+    os.replace(tmp_path / "tmt.csv", tmp_path / "tmt/msstatsconverter/out_msstats.csv")
+    found, _ = scan(str(tmp_path / "tmt"))
+    assert [(f.dtype, f.name) for f in found] == [("msstats", "proteins_tmt")]
+
+
+def test_proteins_linked_to_mag_taxonomy(tmp_path):
+    """D-051: protein-db writes protein_taxonomy.tsv (assembly proteins → contig → bins → GTDB-Tk lineage; bins mode
+    → bin + also_in); a metaproteome layer with `protein_taxonomy` gets MAG and lineage per protein group (LCA when
+    members differ) and `aggregate_by: mag` sums intensities per MAG."""
+    import gzip
+    from omiweave.config import config_from_dict
+    from omiweave.model import build_project
+    from omiweave.protdb import build, lca
+    assert lca(["d__Bacteria;p__Bacillota;g__X", "d__Bacteria;p__Bacillota;g__Y"])["phylum"] == "Bacillota"
+    assert lca(["d__Bacteria;p__Bacillota;g__X", "d__Bacteria;p__Bacillota;g__Y"])["genus"] is None
+    res = tmp_path / "mag"
+    (res / "Annotation/Prodigal/MEGAHIT/S1").mkdir(parents=True)
+    with gzip.open(res / "Annotation/Prodigal/MEGAHIT/S1/MEGAHIT-S1_prodigal.faa.gz", "wt") as fh:
+        fh.write(">c1_1\nMAAA\n>c1_2\nMBBB\n>c2_1\nMCCC\n>c3_1\nMDDD\n")
+    (res / "GenomeBinning/MetaBAT2/bins").mkdir(parents=True)
+    with gzip.open(res / "GenomeBinning/MetaBAT2/bins/MEGAHIT-MetaBAT2-S1.1.fa.gz", "wt") as fh:
+        fh.write(">c1\nACGT\n")
+    with gzip.open(res / "GenomeBinning/MetaBAT2/bins/MEGAHIT-MetaBAT2-S1.2.fa.gz", "wt") as fh:
+        fh.write(">c2\nACGT\n")
+    with gzip.open(res / "GenomeBinning/MetaBAT2/bins/MEGAHIT-MetaBAT2-S1.unbinned.fa.gz", "wt") as fh:
+        fh.write(">c3\nACGT\n")
+    (res / "Taxonomy/GTDB-Tk").mkdir(parents=True)
+    pd.DataFrame({"user_genome": ["MEGAHIT-MetaBAT2-S1.1.fa", "MEGAHIT-MetaBAT2-S1.2.fa"],
+                  "classification": ["d__Bacteria;p__Bacillota;c__Bacilli;o__O;f__F;g__Bacillus;s__Bacillus subtilis",
+                                     "d__Bacteria;p__Bacillota;c__Clostridia;o__O2;f__F2;g__G2;s__"]}).to_csv(
+        res / "Taxonomy/GTDB-Tk/gtdbtk_summary.tsv", sep="\t", index=False)
+    (tmp_path / "crap.fasta").write_text(">sp|TRYP|\nMTRYP\n")
+    build(str(tmp_path / "db"), mag_results=str(res), contaminants=str(tmp_path / "crap.fasta"))
+    t = pd.read_csv(tmp_path / "db/protein_taxonomy.tsv", sep="\t", keep_default_na=False).set_index("accession")
+    a = lambda o: f"S1_MEGAHIT-S1_{o}"                               # noqa: E731
+    assert t.at[a("c1_1"), "mag"] == "MEGAHIT-MetaBAT2-S1.1" and t.at[a("c1_1"), "genus"] == "Bacillus"
+    assert t.at[a("c3_1"), "mag"] == "" and t.at[a("c3_1"), "domain"] == ""      # unbinned contig
+    assert "CONTAM_sp_TRYP" not in t.index
+    # a metaproteome layer: c1_1;c1_2 (same MAG), c1_1;c2_1 (two MAGs → LCA = Bacillota), c3_1, a contaminant
+    feats = [f"{a('c1_1')};{a('c1_2')}", f"{a('c1_1')};{a('c2_1')}", a("c3_1"), "CONTAM_sp_TRYP"]
+    tab = pd.DataFrame({"protein": feats, "S1": [100.0, 50, 30, 20], "S2": [200.0, 50, 30, 20]})
+    tab.to_csv(tmp_path / "prot.tsv", sep="\t", index=False)
+    pd.DataFrame({"sample_id": ["S1", "S2"]}).to_csv(tmp_path / "s.tsv", sep="\t", index=False)
+    base = {"format": "feature_table", "table": "prot.tsv", "omic": "protein", "assay": "metaproteome",
+            "feature_type": "protein", "kind": "intensity", "protein_taxonomy": "db/protein_taxonomy.tsv"}
+    cfg = config_from_dict({"samples": "s.tsv", "layers": {"p": base, "p_mag": {**base, "aggregate_by": "mag"}}},
+                           str(tmp_path))
+    mdata = build_project(cfg)
+    v = mdata.mod["p"].var
+    assert v.loc[feats[0], "mag"] == "MEGAHIT-MetaBAT2-S1.1" and v.loc[feats[0], "species"] == "Bacillus subtilis"
+    assert v.loc[feats[1], "mag"] == "several MAGs" and v.loc[feats[1], "phylum"] == "Bacillota"
+    assert pd.isna(v.loc[feats[1], "class"]) and pd.isna(v.loc[feats[3], "domain"])
+    agg = mdata.mod["p_mag"]
+    assert set(agg.var_names) == {"MEGAHIT-MetaBAT2-S1.1", "several MAGs"}
+    assert float(agg[agg.obs_names == "S2", "MEGAHIT-MetaBAT2-S1.1"].X.squeeze()) == 200.0
+    assert any("2 with a MAG lineage" in r for r in mdata.uns["omiweave"]["build_log"])

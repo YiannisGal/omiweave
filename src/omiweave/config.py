@@ -38,7 +38,7 @@ DEFAULT_ANALYSIS = {
 }
 
 PATH_KEYS = {"table", "taxonomy", "tree", "sample_map", "feature_annotation", "checkm2", "gtdbtk", "dram",
-             "genome_functions", "feature_map", "busco", "stats", "design", "annotation"}
+             "genome_functions", "feature_map", "busco", "stats", "design", "annotation", "protein_taxonomy"}
 # Values that may be a list of files (or glob patterns): per-sample outputs, GTDB-Tk bac120 + ar53, ...
 LIST_KEYS = {"table", "checkm2", "gtdbtk"}
 
@@ -67,6 +67,7 @@ class LayerConfig:
     marker: str | None = None                # 16S, 18S, ITS, shotgun, ... (gates method_comparison, D-016)
     target: str | None = None                # Bacteria, Archaea, Fungi, Prokaryotes, ...
     exclude_taxa: list | None = None         # remove features assigned to these names at any rank (Chloroplast, Mitochondria)
+    protein_taxonomy: str | None = None      # protein-db's protein_taxonomy.tsv: proteins → MAG → GTDB lineage (D-051)
     options: dict = field(default_factory=dict)
 
 
@@ -186,7 +187,8 @@ def validate_config(cfg: ProjectConfig) -> tuple[list[str], list[str]]:
                 errors.append(f"{tag}: {attr} '{getattr(lay, attr)}' not in {sorted(allowed)}")
         if lay.feature_type == "taxon" and lay.omic != "DNA" and lay.assay != "metatranscriptome":
             warnings.append(f"{tag}: taxon features with omic={lay.omic}; check this is intended")
-        if lay.aggregate_by and not lay.feature_annotation and lay.format not in {"maxquant", "fragpipe"}:
+        if lay.aggregate_by and not lay.feature_annotation and not lay.protein_taxonomy \
+                and lay.format not in {"maxquant", "fragpipe"}:
             warnings.append(f"{tag}: aggregate_by set without feature_annotation; the column must exist in the table")
     for j in cfg.samples_options.get("join", []):
         if "on" not in j:

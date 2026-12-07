@@ -173,6 +173,8 @@ repeats everything. Edit the YAML for options the wizard does not show (docs/con
 | **Metatranscriptome (Salmon)** | Salmon quant | Folder with <sample>/quant.sf (server path only); Sample name map (file name → sample ID) (optional) |
 | **Metaproteome (MaxQuant)** | MaxQuant proteinGroups.txt, MetaLab | proteinGroups.txt; Protein → function table (e.g. protein, KO) (optional); Sample name map (file name → sample ID) (optional) |
 | **Metaproteome (mzTab, nf-core/quantms)** | nf-core/quantms proteomicsLFQ, OpenMS, any mzTab 1.0 | mzTab file (*.mzTab); OpenMS experimental design (optional: names assays by Sample) (optional); Sample name map (file name → sample ID) (optional) |
+| **Metaproteome (MSstats table, nf-core/quantms TMT / DIA / LFQ)** | nf-core/quantms out_msstats.csv (TMT, DIA-NN, LFQ), MSstats / MSstatsTMT input | out_msstats.csv; Sample name map (file name → sample ID) (optional) |
+| **Metaproteome (DIA-NN protein groups)** | DIA-NN *.pg_matrix.tsv (nf-core/quantms DIA) | *.pg_matrix.tsv; SDRF or OpenMS design (optional: names runs by sample) (optional); Sample name map (file name → sample ID) (optional) |
 | **Metaproteome (FragPipe)** | FragPipe / IonQuant combined_protein.tsv | combined_protein.tsv; Sample name map (file name → sample ID) (optional) |
 | **Metabolome (peak or compound table)** | MZmine, MS-DIAL, XCMS, Compound Discoverer, NMR tables | Metabolite × sample table; Sample name map (file name → sample ID) (optional) |
 | **Other table (features × samples)** | any | Feature table; Taxonomy (optional); Sample name map (file name → sample ID) (optional) |

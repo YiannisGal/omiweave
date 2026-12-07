@@ -148,6 +148,22 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
         add(Found("nf-core/quantms (proteomicsLFQ)", "mztab", _slug("proteins_" + os.path.basename(p).split("_openms")[0]),
                   {"table": p, "design": design if design and not design.endswith(".sdrf.tsv") else None},
                   "protein abundances (PRT section)" + ("" if design else "; no design found: assays named assay_<i>")))
+    # quantms TMT and DIA (ST-034): the MSstats input table (samples = BioReplicate) of every mode; for DIA also
+    # DIA-NN's protein-group matrix, preferred (DIA-NN's own MaxLFQ and normalisation). LFQ keeps the mzTab layer.
+    lfq = bool(_all(folder, "**/proteomicslfq/*.mzTab"))
+    pg = [p for p in _all(folder, "**/*pg_matrix.tsv") if "/work/" not in p]
+    for p in pg:
+        design = run_info(folder).get("input")
+        add(Found("nf-core/quantms (DIA-NN)", "diann", _slug("proteins_dia"), {"table": p, "design": design},
+                  "DIA-NN protein groups (MaxLFQ)"))
+    for p in _all(folder, "**/out_msstats*.csv"):
+        if lfq or pg or "/work/" in p:
+            notes.append(f"{os.path.relpath(p, folder)} not added: the same proteins are read from "
+                         f"{'the mzTab' if lfq else 'the DIA-NN matrix'}.")
+            used.add(p)
+            continue
+        add(Found("nf-core/quantms (MSstats table)", "msstats", _slug("proteins_" + ("tmt" if "msstatsconverter" in p
+                  or "tmt" in p.lower() else "msstats")), {"table": p}, "peptide intensities → proteins per sample"))
     # ---- nf-core/taxprofiler
     brk = sorted(set(_all(folder, "**/bracken/bracken_*_combined_reports.txt") +
                      _all(folder, "**/bracken/*/bracken_*_combined_reports.txt")))

@@ -827,6 +827,142 @@ def read_mztab(table: str, design: str | None = None, keep_samples=None, **_) ->
     return Imported(values, var, "intensity", notes)
 
 
+def _median_polish(m: np.ndarray, n_iter: int = 10) -> np.ndarray:
+    """Tukey median polish of a features × columns log2 matrix (NaN = missing); returns overall + column effects,
+    the protein's summary per column (MSstats' default 'TMP' summary). Columns without any value stay NaN."""
+    m = m.copy()
+    overall, col = 0.0, np.zeros(m.shape[1])
+    for _ in range(n_iter):
+        r = np.nanmedian(m, axis=1)
+        r = np.where(np.isnan(r), 0, r)
+        m -= r[:, None]
+        c = np.nanmedian(m, axis=0)
+        c = np.where(np.isnan(c), 0, c)
+        m -= c[None, :]
+        col += c
+        d = np.nanmedian(col)
+        col -= d
+        overall += d
+    out = overall + col
+    out[np.all(np.isnan(m), axis=0)] = np.nan
+    return out
+
+
+def read_msstats(table: str, keep_samples=None, min_features: int = 1, **_) -> Imported:
+    """The MSstats input table of nf-core/quantms (`out_msstats.csv`; LFQ and DIA: ProteinName, PeptideSequence,
+    PrecursorCharge, …, Run, BioReplicate, Intensity; TMT: …, Run, Channel, Mixture, BioReplicate, Intensity).
+    Per protein, log2 feature intensities (peptide × charge [× fragment]) are summarised per run (or per mixture ×
+    channel for TMT) by Tukey median polish, as MSstats does by default; fractions of one TMT mixture are polished
+    together. Runs or channels of the same BioReplicate are averaged on the log2 scale. Samples = BioReplicate.
+    Not done here (see caveats): MSstats' between-run normalisation, imputation of censored values and, for TMT,
+    normalisation across mixtures with reference channels."""
+    df = pd.read_csv(table, sep=_sep_for(table), low_memory=False)
+    need = {"ProteinName", "PeptideSequence", "BioReplicate", "Intensity"}
+    if need - set(df.columns):
+        raise ValueError(f"{table}: not an MSstats table (missing {', '.join(sorted(need - set(df.columns)))})")
+    tmt = "Channel" in df.columns
+    notes = []
+    df = df[~df["ProteinName"].astype(str).str.contains(r"(?:^|;|\|)(?:DECOY_|rev_)", regex=True)]
+    df["Intensity"] = pd.to_numeric(df["Intensity"], errors="coerce")
+    df = df[df["Intensity"] > 0]
+    df["BioReplicate"] = df["BioReplicate"].astype(str)
+    if keep_samples is not None:
+        df = df[df["BioReplicate"].isin(set(keep_samples))]
+    if df.empty:
+        raise EmptyLayer(f"{table}: no quantified features")
+    charge = "PrecursorCharge" if "PrecursorCharge" in df.columns else "Charge" if "Charge" in df.columns else None
+    fcols = ["PeptideSequence"] + ([charge] if charge else []) + [c for c in ("FragmentIon", "ProductCharge")
+                                                                    if c in df.columns]
+    df["_feature"] = df[fcols].fillna("").astype(str).agg("|".join, axis=1)
+    if tmt:
+        mix = "Mixture" if "Mixture" in df.columns else "Run"
+        tech = ["TechRepMixture"] if "TechRepMixture" in df.columns else []
+        df["_col"] = df[[mix] + tech + ["Channel"]].fillna("").astype(str).agg("|".join, axis=1)
+        df["_block"] = df[[mix] + tech].fillna("").astype(str).agg("|".join, axis=1)
+        # fractions: one feature measured in several runs of a mixture → keep its largest intensity per channel
+        df = df.groupby(["ProteinName", "_block", "_col", "_feature", "BioReplicate"], as_index=False)["Intensity"].max()
+    else:
+        df["_col"] = df["Run"].astype(str) if "Run" in df.columns else df["BioReplicate"]
+        df["_block"] = "all"
+        df = df.groupby(["ProteinName", "_block", "_col", "_feature", "BioReplicate"], as_index=False)["Intensity"].sum()
+    df["log2"] = np.log2(df["Intensity"])
+    col2rep = df.drop_duplicates("_col").set_index("_col")["BioReplicate"]
+    rows, n_feat = {}, {}
+    for (prot, _blk), g in df.groupby(["ProteinName", "_block"], sort=False):
+        w = g.pivot_table(index="_feature", columns="_col", values="log2", aggfunc="max")
+        if len(w) < min_features:
+            continue
+        est = _median_polish(w.to_numpy(dtype=float))
+        rows.setdefault(prot, {}).update(dict(zip(w.columns, est)))
+        n_feat[prot] = max(n_feat.get(prot, 0), len(w))
+    if not rows:
+        raise EmptyLayer(f"{table}: no protein with ≥ {min_features} feature(s)")
+    per_col = pd.DataFrame(rows).T                       # proteins × runs/channels (log2)
+    log2 = per_col.T.groupby(col2rep.reindex(per_col.columns).to_numpy()).mean().T
+    values = np.power(2.0, log2)
+    values = values[values.notna().any(axis=1)]
+    var = pd.DataFrame({"n_features": pd.Series(n_feat)}).reindex(values.index)
+    var["n_proteins_in_group"] = [len(str(p).split(";")) for p in values.index]
+    n_cols = per_col.shape[1]
+    notes.append(f"MSstats {'TMT' if tmt else 'LFQ/DIA'} table: {len(values)} proteins, {values.shape[1]} samples "
+                 f"(BioReplicate) from {n_cols} {'mixture × channel columns' if tmt else 'runs'}; per protein, log2 "
+                 "feature intensities summarised by Tukey median polish (MSstats' default). No between-run "
+                 "normalisation or imputation here; missing = not quantified.")
+    if tmt and df["_block"].nunique() > 1:
+        notes.append(f"TMT: {df['_block'].nunique()} mixtures; samples in different mixtures are compared without "
+                     "reference-channel normalisation (MSstatsTMT does this). Prefer comparisons within a mixture, or "
+                     "use the msstats/out_msstats.mzTab result if MSstats was run.")
+    if (var["n_proteins_in_group"] > 1).any():
+        notes.append(f"{int((var['n_proteins_in_group'] > 1).sum())} protein groups (IDs joined by ';'): their "
+                     "peptides do not tell the member proteins apart.")
+    return Imported(values, var, "intensity", notes)
+
+
+def read_diann_matrix(table: str, design: str | None = None, keep_samples=None, **_) -> Imported:
+    """DIA-NN protein-group matrix (`*.pg_matrix.tsv`: Protein.Group, Protein.Ids, Protein.Names, Genes,
+    First.Protein.Description, then one column per run, named by its file path). DIA-NN's MaxLFQ quantities are
+    normalised across runs by DIA-NN. Runs are named by the file stem, or by `Sample` via an OpenMS design /
+    SDRF (`comment[data file]` → `source name`)."""
+    df = pd.read_csv(table, sep="\t", low_memory=False)
+    if "Protein.Group" not in df.columns:
+        raise ValueError(f"{table}: no Protein.Group column; not a DIA-NN pg_matrix")
+    ann_cols = [c for c in ("Protein.Group", "Protein.Ids", "Protein.Names", "Genes", "First.Protein.Description",
+                            "N.Sequences", "N.Proteotypic.Sequences") if c in df.columns]
+    runs = [c for c in df.columns if c not in ann_cols]
+    df = df[~df["Protein.Group"].astype(str).str.contains(r"(?:^|;)(?:DECOY_|rev_)", regex=True)]
+    df = df.drop_duplicates("Protein.Group").set_index("Protein.Group")
+
+    def stem(x: str) -> str:
+        b = os.path.basename(str(x).replace("\\", "/"))
+        return re.sub(r"\.(raw|mzml|d|wiff|dia)(\.gz)?$", "", b, flags=re.I)
+    names = {r: stem(r) for r in runs}
+    notes = []
+    if design:
+        d = pd.read_csv(design, sep="\t", dtype=str)
+        low = {c.lower(): c for c in d.columns}
+        f, smp = (low.get("comment[data file]"), low.get("source name")) if "comment[data file]" in low else \
+                 (low.get("spectra_filepath"), low.get("sample"))
+        if f and smp:
+            f2s = {stem(a): str(b) for a, b in zip(d[f], d[smp])}
+            names = {r: f2s.get(stem(r), stem(r)) for r in runs}
+            notes.append(f"runs named by the design: {sum(stem(r) in f2s for r in runs)} of {len(runs)} found")
+    values = df[runs].apply(pd.to_numeric, errors="coerce")
+    values = values.where(values > 0)
+    values.columns = [names[r] for r in runs]
+    if values.columns.duplicated().any():           # several runs of one sample: mean on the log2 scale
+        values = np.power(2.0, np.log2(values).T.groupby(level=0).mean().T)
+        notes.append("several runs per sample averaged on the log2 scale")
+    if keep_samples is not None:
+        values = values[[c for c in values.columns if c in keep_samples]]
+    values = values[values.notna().any(axis=1)]
+    if values.empty:
+        raise EmptyLayer(f"{table}: no quantified protein groups")
+    var = df.loc[values.index, [c for c in ann_cols if c != "Protein.Group"]]
+    notes.append(f"DIA-NN pg_matrix: {len(values)} protein groups × {values.shape[1]} samples (DIA-NN MaxLFQ, "
+                 "normalised by DIA-NN); missing = not quantified.")
+    return Imported(values, var, "intensity", notes)
+
+
 READERS = {
     "feature_table": read_feature_table,
     "otu_table": read_feature_table,
@@ -837,6 +973,8 @@ READERS = {
     "melon": read_melon,
     "metatdenovo": read_metatdenovo,
     "mztab": read_mztab,
+    "msstats": read_msstats,
+    "diann": read_diann_matrix,
     "ont16s": read_emu,
     "bracken": read_bracken,
     "metaphlan": read_metaphlan,

@@ -88,7 +88,7 @@ Metaproteome: build the search database* in the app) writes one database per sam
 sample's own assembly (`Annotation/Prodigal/<assembler>/<sample>/<assembler>-<sample>_prodigal.faa.gz` in mag 5.5, all contigs; recommended) or on its MAGs
 (`Annotation/Prokka/<assembler>/<bin>/*.faa`), plus shared proteomes (UniProt, own FASTA) and the cRAP contaminants
 (`CONTAM_` prefix). `--uniprot` takes a proteome ID or any UniProtKB query; add `AND reviewed:true` for Swiss-Prot only (e.g. `organism_id:9606 AND reviewed:true`: about 20 000 instead of 83 000 human proteins). Identical sequences are written once; `all_samples.fasta` pools all samples; `protein_map.tsv` says
-which sample, source and MAG every protein comes from (`also_in`: other bins with the identical protein); `database_summary.tsv` counts them and warns above 2 million
+which sample, source and MAG every protein comes from (`also_in`: other bins with the identical protein); `protein_taxonomy.tsv` (when mag ran GTDB-Tk) gives each MAG protein its MAG(s) and GTDB lineage — set it as `protein_taxonomy:` on the quantms layer to see which genomes the detected proteins come from; `database_summary.tsv` counts them and warns above 2 million
 proteins. Decoys are left to the search engine (quantms `--add_decoys`). quantms searches one database per run: the
 pooled one for a single run, or one run per sample with its own database. `omiweave auto` builds these databases from
 the assemblies whenever its mag run finishes (`<out>/protein_db/`).
@@ -99,7 +99,7 @@ the assemblies whenever its mag run finishes (`<out>/protein_db/`).
   line (mag 5.5.0 compares them as text). On test-size data mag fails on empty assemblies and tiny bins; its own
   `test_hybrid` profile adds `--skip_flye --skip_metamdbg --skip_comebin --skip_gtdbtk`. Real data normally need none.
 - quantms: the current nf-core release (1.2.0, 2023) runs only with Nextflow < 24 (`NXF_VER=23.10.1 nextflow run …`).
-  It writes no MSstats protein table; OmiWeave reads the protein abundances from the mzTab file. `prepare` does not
+  It writes no MSstats protein table; OmiWeave reads the protein abundances from the mzTab file. TMT and DIA runs: OmiWeave reads the MSstats table (`out_msstats.csv`; peptides → proteins per BioReplicate by median polish; TMT mixtures are not normalised to each other) and, for DIA, DIA-NN's `*.pg_matrix.tsv` (preferred; DIA-NN's own MaxLFQ). `prepare` does not
   write quantms runs yet.
 - metatdenovo: function layers need its annotation steps (`--skip_kofamscan false --skip_dbcan false --skip_eggnog false`);
   their databases take about 62 GB (eggNOG 48, KOfam 7.3, dbCAN 7.0) and the KOfam host is slow (ST-027).

@@ -16,6 +16,7 @@ import io
 import json
 import logging
 import os
+import re
 
 import anndata as ad
 import mudata as md
@@ -160,6 +161,38 @@ def _exclude_taxa(imp: Imported, names: list[str], report: list[str], lay: str) 
                     imp.notes, imp.sample_info)
 
 
+def _link_protein_taxonomy(imp: Imported, path: str, report: list[str], lay: str) -> Imported:
+    """Proteins (or protein groups 'A;B') → MAG(s) and GTDB lineage from protein-db's protein_taxonomy.tsv (D-051).
+    A group takes the LCA of its members' lineages; `mag` is set only when all members come from one MAG (else
+    'several MAGs'). Proteins not from the MAG data (shared proteomes, contaminants) or on unbinned contigs stay
+    unassigned. With aggregate_by: mag or a rank, intensities are summed per MAG / taxon."""
+    from .protdb import lca
+    t = pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False).set_index("accession")
+    rows, n_hit = {}, 0
+    for feat in imp.values.index.astype(str):
+        members = [m for m in re.split(r"[;,]", feat) if m]
+        known = [m for m in members if m in t.index]
+        n_hit += bool(known)
+        lineages, mags = [], set()
+        for m in known:
+            mags.update(x for x in t.at[m, "mag"].split(";") if x)
+            if t.at[m, "domain"]:
+                lineages.append(";".join(f"{r[0]}__{t.at[m, r]}" for r in RANKS if t.at[m, r]))
+        tax = lca(lineages) if lineages and len(lineages) == len(known) else {r: None for r in RANKS}
+        mag = (next(iter(mags)) if len(mags) == 1 else "several MAGs" if mags else None)
+        rows[feat] = {"mag": mag, **tax}
+    link = pd.DataFrame.from_dict(rows, orient="index")
+    var = imp.var.copy()
+    var.index = var.index.astype(str)
+    var = var.drop(columns=[c for c in link.columns if c in var.columns]).join(link, how="left")
+    share = imp.values.loc[link["domain"].notna().to_numpy()].sum().sum() / np.nansum(imp.values.to_numpy())
+    report.append(f"{lay}: {n_hit} of {len(link)} proteins found in the protein-db map; "
+                  f"{int(link['domain'].notna().sum())} with a MAG lineage ({share:.1%} of the summed intensity); "
+                  f"{int((link['mag'] == 'several MAGs').sum())} groups span several MAGs (lineage = their LCA)")
+    imp.var = var
+    return imp
+
+
 def _aggregate(imp: Imported, column: str, report: list[str], lay: str) -> Imported:
     if column not in imp.var.columns:
         raise ValueError(f"layer '{lay}': aggregate_by column '{column}' not in feature annotation")
@@ -281,6 +314,8 @@ def build_project(cfg: ProjectConfig) -> md.MuData:
             imp.var = imp.var.drop(columns=[c for c in ann.columns if c in imp.var.columns]).join(ann, how="left")
             if lay.feature_type == "taxon" and any(c.lower() in RANKS for c in ann.columns):
                 imp.var = imp.var.join(taxonomy_table(ann), rsuffix="_ann")
+        if lay.protein_taxonomy:
+            imp = _link_protein_taxonomy(imp, lay.protein_taxonomy, report, lay.name)
         if lay.exclude_taxa:
             imp = _exclude_taxa(imp, lay.exclude_taxa, report, lay.name)
         if lay.aggregate_by:

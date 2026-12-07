@@ -72,6 +72,7 @@ or `--which sediment`) contain complete examples.
 | `sample_map` | two columns: sample ID in the table → sample ID in the sample table |
 | `feature_map` | two columns: feature ID in the table → ID to use (also applied to `genome_functions`) |
 | `feature_annotation`, `aggregate_by` | annotation table and the column to sum features by (e.g. gene → KO) |
+| `protein_taxonomy` | metaproteome layers: `protein_taxonomy.tsv` from `omiweave protein-db --mag …` (with GTDB-Tk). Adds `mag` and the GTDB lineage to each protein group (LCA when its proteins come from different MAGs); `aggregate_by: mag` or a rank (`genus`, …) sums intensities per MAG / taxon (D-051) |
 | `checkm2`, `gtdbtk` | MAG quality and taxonomy; one file or a list |
 | `genome_functions` (alias `dram`) | genome × function annotation for a MAG layer; adds a derived `<layer>_ko` layer (community-weighted KO profile) |
 | `split_feature_id`, `drop_features` | `feature_table`: split `K00003: description` at the separator; remove rows such as `UNGROUPED` |

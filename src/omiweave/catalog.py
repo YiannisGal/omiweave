@@ -183,6 +183,21 @@ DATA_TYPES: dict[str, DataType] = {d.key: d for d in [
          FileSlot("design", "OpenMS experimental design (optional: names assays by Sample)", False)),
         "MTD\tmzTab-version\t1.0.0\nPRH\taccession\t…\tprotein_abundance_assay[1]\nPRT\tP02769\t…\t1.8e08"),
     DataType(
+        "msstats", "Metaproteome (MSstats table, nf-core/quantms TMT / DIA / LFQ)",
+        "nf-core/quantms out_msstats.csv (TMT, DIA-NN, LFQ), MSstats / MSstatsTMT input", "msstats",
+        "Peptide intensities per run (or TMT channel), summarised to proteins per sample (BioReplicate) by median "
+        "polish, as MSstats does. Missing values stay missing.",
+        dict(assay="metaproteome", omic="protein", feature_type="protein", platform="MS", read_type="none"),
+        (FileSlot(_TABLE, "out_msstats.csv", True),),
+        "ProteinName,PeptideSequence,PrecursorCharge,…,Run,BioReplicate,Intensity\nP02769,LVNELTEFAK,2,…,1,S1,1.8e08"),
+    DataType(
+        "diann", "Metaproteome (DIA-NN protein groups)", "DIA-NN *.pg_matrix.tsv (nf-core/quantms DIA)", "diann",
+        "Protein-group quantities per run (DIA-NN MaxLFQ, normalised by DIA-NN). Missing values stay missing.",
+        dict(assay="metaproteome", omic="protein", feature_type="protein", platform="MS", read_type="none"),
+        (FileSlot(_TABLE, "*.pg_matrix.tsv", True),
+         FileSlot("design", "SDRF or OpenMS design (optional: names runs by sample)", False)),
+        "Protein.Group\tProtein.Ids\tProtein.Names\tGenes\tFirst.Protein.Description\t/data/S1.mzML"),
+    DataType(
         "fragpipe", "Metaproteome (FragPipe)", "FragPipe / IonQuant combined_protein.tsv", "fragpipe",
         "Protein intensities per sample (MaxLFQ). Zeros are treated as missing.",
         dict(assay="metaproteome", omic="protein", feature_type="protein", platform="MS", read_type="none"),
@@ -240,6 +255,10 @@ def detect(path: str) -> tuple[str | None, str]:
     low = header.lower()
     if lines and lines[0].startswith("MTD\t") or any(ln.startswith("PRH\t") for ln in lines):
         return "mztab", "mzTab sections (MTD / PRH / PRT)"
+    if low.startswith("protein.group\t"):
+        return "diann", "DIA-NN protein-group matrix (Protein.Group, …, one column per run)"
+    if low.startswith("proteinname,peptidesequence") or low.startswith("proteinname\tpeptidesequence"):
+        return "msstats", "MSstats table (ProteinName, PeptideSequence, …, BioReplicate, Intensity)"
     if low.startswith("orf\tchr\tstart\tend\tstrand\tlength\tsample\tcount"):
         return "metatdenovo", "metatdenovo summary counts (orf, chr, …, sample, count, tpm)"
     if "featureCounts" in text or low.startswith("geneid\tchr"):
@@ -292,7 +311,7 @@ def detect(path: str) -> tuple[str | None, str]:
 
 
 def suggest_name(dtype: str, existing: list[str]) -> str:
-    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa", "taxpasta": "mg_taxa", "melon": "mg_long_taxa", "metatdenovo": "mt_genes", "mztab": "proteins",
+    base = {"amplicon_table": "amplicon", "emu": "amplicon_ont", "bracken": "mg_taxa", "metaphlan": "mg_taxa", "taxpasta": "mg_taxa", "melon": "mg_long_taxa", "metatdenovo": "mt_genes", "mztab": "proteins", "msstats": "proteins", "diann": "proteins",
             "mags": "mags", "mag_depths": "mags", "humann": "mg_functions", "ko_table": "functions", "featurecounts": "mt_genes",
             "salmon": "mt_genes", "maxquant": "proteins", "fragpipe": "proteins", "metabolites": "metabolites"}.get(dtype, "layer")
     name, k = base, 2

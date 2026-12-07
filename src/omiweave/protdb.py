@@ -203,6 +203,8 @@ def build(outdir: str, *, mag_results: str | None = None, mag_source: str = "ass
     pmap = pd.DataFrame(maps, columns=["accession", "sample", "source", "mag_or_bin", "original_id", "sequence_md5"])
     pmap["also_in"] = pmap["accession"].map(lambda a: ";".join(also_in.get(a, [])))
     pmap.to_csv(os.path.join(outdir, "protein_map.tsv"), sep="\t", index=False)
+    if mag_results:
+        protein_taxonomy(outdir, mag_results)          # proteins → MAG → GTDB-Tk lineage (D-051)
     return summary
 
 
@@ -214,3 +216,82 @@ def warnings_for(summary: pd.DataFrame) -> list[str]:
                    "peptide identification less sensitive (target-decoy FDR); search each sample against its own "
                    "database, or use a two-step search.")
     return out
+
+
+# ---- proteins → MAGs → GTDB-Tk taxonomy (link the metaproteome to the genomes; D-051)
+
+def _bin_name(path: str) -> str:
+    return re.sub(r"\.(fa|fna|fasta)(\.gz)?$", "", os.path.basename(path))
+
+
+def mag_classification(results: str) -> dict[str, str]:
+    """{bin: GTDB-Tk classification} from nf-core/mag's Taxonomy/GTDB-Tk/gtdbtk_summary.tsv (user_genome '<bin>.fa');
+    unclassified bins ('Unclassified', empty) are left out."""
+    out: dict[str, str] = {}
+    for p in sorted(glob.glob(os.path.join(results, "**", "GTDB-Tk", "*summary*.tsv"), recursive=True)):
+        t = pd.read_csv(p, sep="\t", dtype=str, keep_default_na=False)
+        if {"user_genome", "classification"} <= set(t.columns):
+            for g, c in zip(t["user_genome"], t["classification"]):
+                if c and not c.lower().startswith("unclassified"):
+                    out[_bin_name(g)] = c
+    return out
+
+
+def contig_bins(results: str) -> dict[str, list[str]]:
+    """{contig: [bins]} from the bin FASTA files (GenomeBinning/<binner>/bins/*.fa[.gz]). If DAS Tool refined the bins,
+    only its bins are used; otherwise every binner's (a contig may sit in a MetaBAT2 and a MaxBin2 bin of the same
+    genome). MetaBAT2 'unbinned' and MaxBin2 'noclass' sets are not genomes and are skipped."""
+    files = [f for f in glob.glob(os.path.join(results, "**", "GenomeBinning", "**", "bins", "*.f*a*"), recursive=True)
+             if re.search(r"\.(fa|fna|fasta)(\.gz)?$", f) and not re.search(r"unbinned|noclass", os.path.basename(f))]
+    das = [f for f in files if "DASTool" in f]
+    out: dict[str, list[str]] = {}
+    for f in sorted(das or files):
+        b = _bin_name(f)
+        for head, _ in read_fasta(f):
+            out.setdefault(head.split()[0], []).append(b)
+    return out
+
+
+def _contig_of(protein_id: str) -> str:
+    return protein_id.rsplit("_", 1)[0]          # Prodigal: <contig>_<n>
+
+
+def lca(classifications: list[str]) -> dict[str, str | None]:
+    """Lowest common ancestor of GTDB lineages: ranks shared by all, None from the first disagreement or gap."""
+    from .taxonomy import RANKS, taxonomy_table
+    t = taxonomy_table(pd.Series(classifications, index=range(len(classifications))))
+    out: dict[str, str | None] = {}
+    agree = True
+    for r in RANKS:
+        vals = set(t[r]) if r in t.columns else {None}
+        v = vals.pop() if len(vals) == 1 else None
+        agree = agree and v is not None and v == v
+        out[r] = v if agree else None
+    return out
+
+
+def protein_taxonomy(outdir: str, mag_results: str) -> pd.DataFrame | None:
+    """`protein_taxonomy.tsv` next to `protein_map.tsv`: every protein from the MAG data with its MAG(s) and the
+    GTDB-Tk lineage (LCA when several MAGs). Bins mode: the protein's bin and `also_in`; assembly mode: the bins that
+    contain the protein's contig. Proteins on unbinned contigs keep an empty MAG. None if mag has no GTDB-Tk result."""
+    cls = mag_classification(mag_results)
+    if not cls:
+        return None
+    from .taxonomy import RANKS
+    m = pd.read_csv(os.path.join(outdir, "protein_map.tsv"), sep="\t", dtype=str, keep_default_na=False)
+    m = m[m["source"].str.startswith("mag")]
+    cb = contig_bins(mag_results) if (m["source"] == "mag_assembly").any() else {}
+    rows = []
+    for acc, src, tag, orig, also in zip(m["accession"], m["source"], m["mag_or_bin"], m["original_id"], m["also_in"]
+                                         if "also_in" in m.columns else [""] * len(m)):
+        if src == "mag_bins":
+            bins = [tag] + [b for b in also.split(";") if b]
+        else:
+            bins = cb.get(_contig_of(orig), [])
+        known = sorted({b for b in bins if b in cls})
+        tax = lca([cls[b] for b in known]) if known else {r: None for r in RANKS}
+        rows.append({"accession": acc, "mag": ";".join(sorted(set(bins))), "classified_mags": len(known), **tax})
+    out = pd.DataFrame(rows)
+    out.to_csv(os.path.join(outdir, "protein_taxonomy.tsv"), sep="\t", index=False)
+    return out
+
