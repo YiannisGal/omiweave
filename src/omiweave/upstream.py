@@ -199,8 +199,9 @@ def scan(folder: str, detect_all: bool | None = None) -> tuple[list[Found], list
             continue
         add(Found("nf-core/taxprofiler (taxpasta)", "taxpasta", _slug(stem), {"table": p},
                   f"{tool}, database {db}", options={"sample_suffix": [f"re:_{re.escape(db)}\\..*"]}))
-    if _all(folder, "**/kraken2/*_combined_reports.txt"):
-        notes.append("Kraken2 combined reports found; use the Bracken tables (abundance-corrected) instead.")
+    if _all(folder, "**/kraken2/*_combined_reports.txt") and any(t == "bracken" for t, _ in covered):
+        notes.append("Kraken2 combined reports found; use the Bracken tables (abundance-corrected) instead.")  # not on
+        # long-read runs, which have Kraken2 only (ST-033 G1)
     # ---- nf-core/mag
     depths = _one(folder, "**/GenomeBinning/depths/bins/bin_refined_depths_summary.tsv",
                   "**/GenomeBinning/depths/bins/bin_depths_summary.tsv")
